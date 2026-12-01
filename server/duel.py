@@ -95,6 +95,14 @@ class Duel:
 
     # --- Forfait ---
 
+    def forfeit(self, leaver) -> bool:
+        """Déclare le forfait immédiat du joueur `leaver` et fait gagner l'adversaire."""
+        if self.status != "EN_COURS" or not self.has_player(leaver):
+            return False
+        others = [p for p in self.players if p is not leaver]
+        self._finish(winner=others[0] if others else None, reason="forfait")
+        return True
+
     def forfeit_if_absent(self, now: float) -> bool:
         """
         Si un joueur est absent depuis plus de FORFAIT_DELAY secondes,

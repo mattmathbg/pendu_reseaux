@@ -216,6 +216,8 @@ class HangmanApp:
     def connect_or_disconnect(self) -> None:
         """Connecte l'utilisateur ou ferme sa connexion selon l'état actuel."""
         if self.client.is_connected():
+            if self.client.player_name and self.client.session_id:
+                self.client.save_session("session.json")
             self.client.close()
             self.connect_btn.configure(text="Connexion")
             self._status("Déconnecté")
@@ -235,7 +237,9 @@ class HangmanApp:
             resp = self._do(self.controller.resume, endpoints, port, title="Reprise impossible")
             if resp is not None:
                 self._mark_connected()
-                if resp.payload.get("status") != "IDLE":
+                if resp.type == "DUEL":
+                    self._show_duel(resp.payload)
+                elif resp.payload.get("status") != "IDLE":
                     self.update_from_state(resp)
                 return
             self.client.close()
@@ -261,7 +265,9 @@ class HangmanApp:
         if resp is None:
             return
         self._mark_connected()
-        if resp.payload.get("status") == "IDLE":
+        if resp.type == "DUEL":
+            self._show_duel(resp.payload)
+        elif resp.payload.get("status") == "IDLE":
             self.start_new_game()
         else:
             self.update_from_state(resp)
@@ -301,7 +307,13 @@ class HangmanApp:
         """Applique les paramètres réseau du serveur découvert."""
         self.selected_endpoints = s["endpoints"]
         self.port_var.set(str(s["port"]))
-        self.client.use_tls = True
+        use_tls = bool(s.get("use_tls", True))
+        self.client.use_tls = use_tls
+        self.tls_var.set(use_tls)
+        self.tls_label.configure(
+            text="TLS 🔒" if use_tls else "TCP (clair)",
+            text_color="#10B981" if use_tls else "#F59E0B",
+        )
         self.info_var.set(f"Serveur sélectionné : {s['display']}")
 
     # --- PARTIE ---

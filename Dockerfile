@@ -22,6 +22,6 @@ RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
 EXPOSE 8888/tcp 8889/udp
 
 # Écoute sur 0.0.0.0 et :: (dual-stack IPv4/IPv6) avec TLS activé par défaut.
-# Génère automatiquement une paire auto-signée si server.key est absente.
+# Bascule automatiquement sur --no-tls si server.key n'est pas montée dans /app/certs.
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["python", "-m", "server.server", "--port", "8888", "--tls"]

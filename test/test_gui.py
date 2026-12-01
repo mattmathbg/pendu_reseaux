@@ -330,3 +330,46 @@ def test_gui_timeout_error_resyncs_and_reenables_new_game(app_instance):
     assert app_instance.new_game_btn.cget("fg_color") == THEME["key"]
     for btn in app_instance.buttons.values():
         assert btn.cget("state") == "disabled"
+
+
+def test_gui_apply_discovered_server_respects_no_tls(app_instance):
+    server_info = {
+        "endpoints": [{"host": "127.0.0.1", "family": "IPv4"}],
+        "port": 8888,
+        "server_name": "Serveur Clair",
+        "players_count": 0,
+        "use_tls": False,
+        "display": "Serveur Clair — 0 joueur",
+    }
+    app_instance._apply_server(server_info)
+    assert app_instance.client.use_tls is False
+    assert app_instance.tls_var.get() is False
+
+
+def test_gui_login_resumes_duel(app_instance):
+    duel_resp = Message(
+        type="DUEL",
+        request_id=1,
+        session_id="sess-1",
+        payload={
+            "duel_id": "ALPHA",
+            "status": "EN_COURS",
+            "players": ["Alice", "Bob"],
+            "turn": "Alice",
+            "masked_word": "_ _ _",
+            "errors_left": 6,
+            "max_errors": 6,
+            "used_letters": [],
+        },
+    )
+    app_instance.pseudo_var.set("Alice")
+    app_instance.client.player_name = "Alice"
+    app_instance.client.load_session = MagicMock(return_value=True)
+    app_instance.controller.resume = MagicMock(return_value=duel_resp)
+    app_instance.controller.connect = MagicMock()
+
+    app_instance._login()
+
+    app_instance.controller.connect.assert_not_called()
+    assert app_instance._duel_id == "ALPHA"
+    assert "ALPHA" in app_instance.room_var.get()

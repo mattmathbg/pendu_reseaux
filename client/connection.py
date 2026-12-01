@@ -41,11 +41,8 @@ def create_client_ssl_context(ca_cert_path: str = "certs/server.crt") -> ssl.SSL
             if root_alt.exists():
                 target_path = root_alt
     context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(target_path))
-    # Charge le certificat du serveur comme autorité de confiance (épinglage de certificat)
-    context.load_verify_locations(cafile=str(target_path))
-    # Pour un certificat auto-signé de dev / LAN (CN=localhost sans SAN pour IP spécifiques) :
-    # On valide la chaîne cryptographique via le certificat épinglé tout en autorisant
-    # les connexions sur n'importe quelle adresse IP du réseau local.
+    # Épinglage de certificat (certs/server.crt) : la chaîne cryptographique est
+    # validée strictement (CERT_REQUIRED), tout en autorisant les IP LAN dynamiques.
     context.check_hostname = False
     context.verify_mode = ssl.CERT_REQUIRED
     return context
@@ -226,6 +223,7 @@ class GameClient:
                 "session_id": self.session_id,
                 "auth_token": self.auth_token,
                 "last_seen": now,
+                "next_request_id": self.next_request_id,
             }
         self._write_sessions(sessions, filepath)
         self._log("INFO", f"Session enregistrée dans {filepath} pour {self.player_name}")
@@ -241,6 +239,9 @@ class GameClient:
         self.player_name = pseudo
         self.session_id = entry["session_id"]
         self.auth_token = entry["auth_token"]
+        saved_req_id = entry.get("next_request_id")
+        if isinstance(saved_req_id, int) and not isinstance(saved_req_id, bool) and saved_req_id > self.next_request_id:
+            self.next_request_id = saved_req_id
         return bool(self.session_id and self.auth_token)
 
     def request(self, msg_type: str, payload: dict | None = None) -> Message:

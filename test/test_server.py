@@ -911,3 +911,85 @@ async def test_check_duel_forfeits_without_now_uses_current_time(monkeypatch):
     assert len(end_msgs) == 1
     assert end_msgs[0].payload["winner"] == "Alice"
     assert end_msgs[0].payload["reason"] == "forfait"
+
+
+async def test_resume_during_duel_returns_duel_state():
+    srv = Server(port=0)
+    alice, _ = await _duel_player(srv, "Alice")
+    bob, _ = await _duel_player(srv, "Bob")
+    duel_id = await _create_duel(srv, alice)
+    await _join_duel(srv, bob, duel_id)
+
+    bob.handle_disconnect()
+    resume_msg = Message(
+        type="RESUME",
+        request_id=10,
+        session_id=bob.session_id,
+        payload={"auth_token": bob.auth_token},
+    )
+    resp, resumed_session = await srv._dispatch_message(resume_msg, None)
+
+    assert resumed_session is bob
+    assert resp.type == "DUEL"
+    assert resp.payload["duel_id"] == duel_id
+    assert resp.payload["status"] == "EN_COURS"
+    assert resp.payload["players"] == ["Alice", "Bob"]
+
+
+async def test_quit_during_duel_forfeits_and_notifies_opponent():
+    srv = Server(port=0)
+    alice, alice_w = await _duel_player(srv, "Alice")
+    bob, _ = await _duel_player(srv, "Bob")
+    duel_id = await _create_duel(srv, alice)
+    await _join_duel(srv, bob, duel_id)
+
+    quit_msg = Message(type="QUIT", request_id=20, session_id=bob.session_id)
+    resp, new_session = await srv._dispatch_message(quit_msg, bob)
+
+    assert resp.type == "BYE"
+    assert new_session is None
+    assert duel_id not in srv.duels
+    assert alice.duel is None
+    assert bob.duel is None
+    end_msgs = [m for m in alice_w.messages() if m.type == "DUEL_END"]
+    assert len(end_msgs) == 1
+    assert end_msgs[0].payload["winner"] == "Alice"
+    assert end_msgs[0].payload["reason"] == "forfait"
+
+
+async def test_quit_during_waiting_duel_cleans_up_duel():
+    srv = Server(port=0)
+    alice, _ = await _duel_player(srv, "Alice")
+    duel_id = await _create_duel(srv, alice)
+    assert duel_id in srv.duels
+
+    quit_msg = Message(type="QUIT", request_id=21, session_id=alice.session_id)
+    resp, new_session = await srv._dispatch_message(quit_msg, alice)
+
+    assert resp.type == "BYE"
+    assert new_session is None
+    assert duel_id not in srv.duels
+    assert alice.duel is None
+
+
+async def test_idempotence_does_not_collide_on_different_command_same_request_id(monkeypatch):
+    srv = Server(port=0)
+    monkeypatch.setattr("server.server.get_word_from_api", lambda _cat=None: ("PYTHON", "TEST"))
+    resp_hello, session = await srv._dispatch_message(
+        Message(type="HELLO", request_id=1, payload={"player_name": "Alice"}), None
+    )
+    assert resp_hello.type == "WELCOME"
+
+    resp_new, session = await srv._dispatch_message(
+        Message(type="NEW_GAME", request_id=2, session_id=session.session_id), session
+    )
+    assert resp_new.type == "STATE"
+    assert resp_new.payload["used_letters"] == []
+
+    # Même request_id=2 mais commande différente (cas d'un client redémarré) : ne doit pas renvoyer le cache de NEW_GAME
+    resp_letter, session = await srv._dispatch_message(
+        Message(type="LETTER", request_id=2, session_id=session.session_id, payload={"letter": "P"}),
+        session,
+    )
+    assert resp_letter.type == "STATE"
+    assert resp_letter.payload["used_letters"] == ["P"]

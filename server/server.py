@@ -237,7 +237,11 @@ class Server:
             return err, None
 
         # 3. Vérification d'idempotence (requête déjà traitée)
-        cached = current_session.get_cached_response(msg.request_id)
+        cached = current_session.get_cached_response(
+            msg.request_id,
+            request_type=msg.type,
+            request_payload=msg.payload,
+        )
         if cached is not None:
             print(f"[SERVEUR] [IDEMPOTENCE] Cache hit pour request_id={msg.request_id}. Réponse renvoyée sans recalcul.")
             if isinstance(cached, bytes):
@@ -259,7 +263,12 @@ class Server:
             return response, None 
         
         # 5. Sauvegarde pour l'idempotence
-        current_session.save_response(msg.request_id, response)
+        current_session.save_response(
+            msg.request_id,
+            response,
+            request_type=msg.type,
+            request_payload=msg.payload,
+        )
 
         return response, current_session
 
@@ -311,7 +320,9 @@ class Server:
 
         # Reconnexion validée : on réinitialise le timer de coup et on renvoie l'état
         session.reset_move_timer()
-        if session.game:
+        if session.duel is not None:
+            response = self._duel_message("DUEL", msg.request_id, session, session.duel)
+        elif session.game:
             response = self._build_state_message(msg.request_id, session)
         else:
             response = Message(
@@ -392,9 +403,23 @@ class Server:
                         )
 
     async def _handle_quit(self, msg: Message, session: GameSession) -> Message:
-        """Abandonne la partie en cours et supprime la session du joueur."""
+        """Abandonne la partie ou le duel en cours et supprime la session du joueur."""
+        status: str | None = None
+        if session.duel is not None:
+            duel = session.duel
+            if duel.forfeit(session):
+                end_msg = Message(type="DUEL_END", request_id=0, payload=duel.to_payload())
+                for other in duel.players:
+                    if other is not session:
+                        await self._push(other, end_msg)
+                status = duel.status
+            else:
+                status = "ABANDONNE"
+            self._end_duel(duel)
         if session.game and not session.game.is_finished():
             session.game.abandon()
+        if session.game:
+            status = session.game.state.value
         self.sessions.remove_session(session.session_id)
         return Message(
             type="BYE",
@@ -402,7 +427,7 @@ class Server:
             session_id=session.session_id,
             payload={
                 "message": "Session fermée avec succès.",
-                "status": session.game.state.value if session.game else None,
+                "status": status,
             },
         )
 

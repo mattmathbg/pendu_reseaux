@@ -47,17 +47,37 @@ class GameSession:
           self.disconnect_timestamp = None
           return True
 
-     def save_response(self, request_id: int, response: dict | Message) -> None:
+     def save_response(
+          self,
+          request_id: int,
+          response: dict | Message,
+          request_type: str | None = None,
+          request_payload: dict | None = None,
+     ) -> None:
           """Mémorise une réponse pour rejouer une requête déjà traitée."""
           self.last_response = {
                "request_id": request_id,
-               "response": response.serialize() if isinstance(response, Message) else response
-               }
+               "request_type": request_type,
+               "request_payload": request_payload,
+               "response": response.serialize() if isinstance(response, Message) else response,
+          }
           
-     def get_cached_response(self, request_id: int) -> dict | None:
-          """Retourne la dernière réponse mise en cache pour cet identifiant de requête."""
-          if self.last_response is not None and self.last_response["request_id"] == request_id:
-               return self.last_response["response"]
+     def get_cached_response(
+          self,
+          request_id: int,
+          request_type: str | None = None,
+          request_payload: dict | None = None,
+     ) -> dict | bytes | None:
+          """Retourne la dernière réponse mise en cache si l'identifiant (et la requête) correspondent."""
+          if self.last_response is None or self.last_response["request_id"] != request_id:
+               return None
+          cached_type = self.last_response.get("request_type")
+          if request_type is not None and cached_type is not None and cached_type != request_type:
+               return None
+          cached_payload = self.last_response.get("request_payload")
+          if request_payload is not None and cached_payload is not None and cached_payload != request_payload:
+               return None
+          return self.last_response["response"]
      
      def is_expired(self, timeout: float = 60) -> bool:
           """

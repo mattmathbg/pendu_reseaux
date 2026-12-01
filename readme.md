@@ -124,7 +124,8 @@ python run_client.py
 * **Dictionnaire Dynamique & Secours Hors-ligne** :
   * Intégration de l'API `trouve-mot.fr` avec **27 catégories au choix** (Animaux, Voyages, Sports & Jeux, Arts, Aliments & Repas, etc.).
   * Nettoyage automatique des accents/ligatures (`œ`/`æ`) et repli immédiat sur `MOTS_SECOURS` en cas d'indisponibilité Internet.
-* **Salons & Chat Multiplexé** : Salons de discussion (`JOIN_ROOM`, `LEAVE_ROOM`) et canal textuel en direct global ou par salon (`CHAT`, push serveur avec `request_id: 0`).
+* **Duel 1 contre 1 (PvP)** : Création (`CREATE_DUEL`) et jonction (`JOIN_DUEL`) par code de 3 à 12 lettres, jeu au tour par tour avec synchronisation temps réel (`DUEL_STATE` / `DUEL_END`), reprise de duel via `RESUME` et forfait automatique après 60 s ou immédiat sur `QUIT`.
+* **Salons & Chat Multiplexé** : Chat global en direct dans l'IHM et API salons côté serveur (`JOIN_ROOM`, `LEAVE_ROOM`, `CHAT` avec push serveur `request_id: 0`).
 * **Interface Graphique Moderne (CustomTkinter)** : Thème sombre, clavier interactif + clavier physique, potence ASCII progressive, chronomètre et inspecteur de trames réseau en direct.
 
 ---
@@ -137,10 +138,10 @@ python run_client.py
 pendu_reseaux/
 ├── core/                  # Moteur Pendu, gestionnaire de sessions, dictionnaire API/secours
 ├── protocol/              # Messages JSON (Message), framing TCP (StreamFramer), découverte UDP
-├── server/                # Serveur asyncio concurrent (Server) et routeur (MessageDispatcher)
+├── server/                # Serveur asyncio concurrent (Server), duel 1v1 (Duel) et routeur (MessageDispatcher)
 ├── client/                # Client TCP/TLS (GameClient), contrôleur et IHM CustomTkinter
 ├── certs/                 # Certificat public (server.crt) ; clé privée server.key hors Git
-├── test/                  # Suite de 137 tests unitaires et d'intégration (pytest)
+├── test/                  # Suite de 159 tests unitaires et d'intégration (pytest)
 ├── Dockerfile             # Image Docker serveur multi-arch
 ├── docker-compose.yml     # Stack Docker Dual-Stack IPv4/IPv6 + TLS
 └── run_client.py          # Point d'entrée pour l'exécutable client Windows
@@ -237,17 +238,20 @@ Chaque trame est sérialisée en JSON UTF-8 et encadrée par un saut de ligne st
 | :--- | :--- | :--- | :--- |
 | `HELLO` | Client | `{"player_name": str}` (optionnel) | Ouverture de session. Réponse : `WELCOME` (`session_id`, `auth_token`, `player_name`). |
 | `WELCOME` | Serveur | `{"session_id": str, "auth_token": str, "player_name": str}` | Confirmation de session et remise du jeton d'authentification. |
-| `NEW_GAME` | Client | `{"category_id": int, "timeout": float}` (optionnels) | Démarre une manche (thème et délai par coup optionnels). Réponse : `STATE`. |
-| `LETTER` | Client | `{"letter": str}` | Proposition d'une lettre. Réponse : `STATE` ou `ERROR`. |
-| `STATE` | Serveur | `{"masked_word": str, "errors_left": int, "used_letters": list, "status": str, "max_errors": int, "time_left": float, "category": str}` | État actualisé de la partie (inclut `secret_word` en fin de manche, ou `status: "IDLE"` après `RESUME` sans partie). |
-| `RESUME` | Client | `{"auth_token": str}` (`session_id` au niveau racine) | Restauration de session après coupure socket. Réponse : `STATE` ou `ERROR`. |
-| `JOIN_ROOM` | Client | `{"room": str}` | Rejoint un salon (1 à 20 caractères). Réponse : `ROOM`. |
-| `LEAVE_ROOM` | Client | `{}` | Quitte le salon courant. Réponse : `ROOM` (`room_id: null`). |
+| `NEW_GAME` | Client | `{"category_id": int, "timeout": float}` (optionnels) | Démarre une manche solo (thème et délai par coup optionnels). Réponse : `STATE`. |
+| `CREATE_DUEL` | Client | `{"duel_id": str}` (optionnel, 3–12 lettres A-Z) | Crée un duel 1v1 en attente d'un adversaire. Réponse : `DUEL`. |
+| `JOIN_DUEL` | Client | `{"duel_id": str}` | Rejoint un duel existant et lance la partie. Réponse : `DUEL` (+ push `DUEL_STATE` au créateur). |
+| `LETTER` | Client | `{"letter": str}` | Proposition d'une lettre (solo ou duel). Réponse : `STATE`, `DUEL`, `DUEL_END` ou `ERROR`. |
+| `STATE` | Serveur | `{"masked_word": str, "errors_left": int, "used_letters": list, "status": str, "max_errors": int, "time_left": float, "category": str}` | État actualisé de la partie solo (inclut `secret_word` en fin de manche, ou `status: "IDLE"` après `RESUME` sans partie). |
+| `DUEL` / `DUEL_STATE` / `DUEL_END` | Serveur | `{"duel_id": str, "status": str, "players": list, "turn": str \| null, "masked_word": str, "errors_left": int, "max_errors": int, "used_letters": list}` (+ `winner`, `reason`, `secret_word` sur `DUEL_END`) | État et notifications temps réel (`request_id: 0` en push) d'un duel 1v1. |
+| `RESUME` | Client | `{"auth_token": str}` (`session_id` au niveau racine) | Restauration de session après coupure socket. Réponse : `STATE`, `DUEL` ou `ERROR`. |
+| `JOIN_ROOM` | Client | `{"room": str}` | Rejoint un salon côté serveur (1 à 20 caractères). Réponse : `ROOM`. |
+| `LEAVE_ROOM` | Client | `{}` | Quitte le salon courant côté serveur. Réponse : `ROOM` (`room_id: null`). |
 | `ROOM` | Serveur | `{"room_id": str \| null, "message": str}` | Confirmation de changement de salon. |
 | `CHAT` | Client/Serveur | Client : `{"text": str, "scope": "room" \| "global"}` ; Serveur : inclut `player`, `room_id` | Message textuel diffusé aux pairs (`request_id: 0` en push). |
-| `QUIT` | Client | `{}` | Clôture de session (abandonne la manche en cours). Réponse : `BYE`. |
+| `QUIT` | Client | `{}` | Clôture de session (abandonne la manche solo ou déclare forfait immédiat en duel). Réponse : `BYE`. |
 | `BYE` | Serveur | `{"message": str, "status": str \| null}` | Confirmation de fermeture de session. |
-| `ERROR` | Serveur | `{"code": str, "message": str}` | Erreur applicative (`INVALID_MESSAGE`, `INVALID_STATE`, `INVALID_LETTER`, `UNKNOWN_SESSION`, `PLAYER_NOT_ALLOWED`, `TIMEOUT`, `INTERNAL_ERROR`). |
+| `ERROR` | Serveur | `{"code": str, "message": str}` | Erreur applicative (`INVALID_MESSAGE`, `INVALID_STATE`, `INVALID_LETTER`, `NOT_YOUR_TURN`, `INVALID_DUEL_ID`, `DUEL_EXISTS`, `UNKNOWN_SESSION`, `PLAYER_NOT_ALLOWED`, `TIMEOUT`, `INTERNAL_ERROR`). |
 
 ---
 
@@ -276,7 +280,7 @@ Chaque trame est sérialisée en JSON UTF-8 et encadrée par un saut de ligne st
 
 ## 🧪 Tests & Intégration Continue (CI / CD)
 
-Le projet intègre **137 tests unitaires et d'intégration** validés automatiquement par **GitHub Actions** à chaque contribution :
+Le projet intègre **159 tests unitaires et d'intégration** validés automatiquement par **GitHub Actions** à chaque contribution :
 
 ```bash
 # Exécution de la suite de tests avec pytest

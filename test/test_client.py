@@ -346,3 +346,17 @@ def test_save_and_load_session_ignore_legacy_malformed_entries(tmp_path):
     assert "player_name" not in data
     assert "sessions" not in data
     assert data["Alice"]["session_id"] == "S1"
+
+
+def test_save_and_load_session_persists_next_request_id(tmp_path):
+    path = tmp_path / "session.json"
+    client1 = GameClient()
+    client1.player_name = "Alice"
+    client1.session_id = "S1"
+    client1.auth_token = "T1"
+    client1.next_request_id = 12
+    client1.save_session(str(path))
+
+    client2 = GameClient()
+    assert client2.load_session("Alice", str(path)) is True
+    assert client2.next_request_id == 12

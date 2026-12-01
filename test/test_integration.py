@@ -2,7 +2,7 @@ import asyncio
 import pytest
 from client.connection import GameClient
 from protocol.message import Message
-from server.server import Server
+from server.server import Server, create_server_ssl_context
 
 
 @pytest.mark.asyncio
@@ -148,6 +148,30 @@ async def test_ipv6_connection():
         resp = client.hello("IPv6Tester")
         assert resp.type == "WELCOME"
         client.close()
+
+    async with server:
+        await asyncio.to_thread(client_flow)
+
+
+@pytest.mark.asyncio
+async def test_tls_end_to_end_connection():
+    """Vérifie le handshake TLS réel et un échange complet HELLO/WELCOME avec le certificat du dépôt."""
+    server_instance = Server(host="127.0.0.1", port=0, use_tls=True, enable_discovery=False)
+    ssl_ctx = create_server_ssl_context()
+    server = await asyncio.start_server(
+        server_instance.recv, server_instance.host, server_instance.port, ssl=ssl_ctx
+    )
+    port = server.sockets[0].getsockname()[1]
+
+    def client_flow():
+        client = GameClient(host="127.0.0.1", port=port, use_tls=True)
+        client.connect()
+        try:
+            resp = client.hello("TLSTester")
+            assert resp.type == "WELCOME"
+            assert resp.payload["player_name"] == "TLSTester"
+        finally:
+            client.close()
 
     async with server:
         await asyncio.to_thread(client_flow)

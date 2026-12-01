@@ -20,7 +20,8 @@ pendu_reseaux/
 │   ├── framing.py        # Délimitation de trames TCP par '\n' (StreamFramer, MAX_MESSAGE_SIZE = 8192)
 │   └── discovery.py      # Découverte automatique LAN via UDP Multicast IPv4/IPv6 + Broadcast
 ├── server/
-│   ├── server.py         # Serveur asyncio concurrent, TLS, dispatch, timeout, push chat
+│   ├── server.py         # Serveur asyncio concurrent, TLS, dispatch, timeout, push chat & duel
+│   ├── duel.py           # Moteur de duel 1v1 (tour par tour, forfait 60 s / abandon immédiat)
 │   └── dispatcher.py     # Table de routage type de message -> handler asynchrone
 └── client/
     ├── connection.py     # Client TCP/TLS, framing, persistance locale session.json, poll()
@@ -44,10 +45,10 @@ pendu_reseaux/
 
 ### 2.1 Service rendu et principes fondamentaux
 
-1. **Service rendu par le serveur :** le serveur arbitre des parties de Pendu indépendantes pour plusieurs clients concurrents : sélection du mot secret (avec catégorie), suivi des lettres essayées et des erreurs, gestion des sessions et reprises après coupure, application d'un délai maximal par coup (`move_timeout`), gestion de salons et relais de chat.
-2. **Opérations demandées par le client :** `HELLO` (ouverture de session), `RESUME` (reprise après coupure), `NEW_GAME` (démarrage d'une manche, avec catégorie/timeout optionnels), `LETTER` (proposition d'une lettre), `JOIN_ROOM` / `LEAVE_ROOM` (salons), `CHAT` (envoi de message global ou de salon), `QUIT` (clôture propre).
-3. **Réponses retournées par le serveur :** `WELCOME` (accueil avec `session_id` et `auth_token`), `STATE` (état courant ou final de la partie), `ROOM` (confirmation d'entrée/sortie de salon), `CHAT` (accusé de réception avec le `request_id` de l'émetteur, ou message poussé aux autres clients avec `request_id = 0`), `BYE` (confirmation de fermeture), `ERROR` (erreur applicative normalisée).
-4. **Informations conservées par le serveur pendant une partie :** `session_id`, `auth_token`, `player_name`, `room_id`, `game` (`secret_word` en clair côté serveur uniquement, `guessed_letters`, `max_errors`, `current_errors`, `state`), `theme`, `is_connected`, `disconnect_timestamp`, `move_timeout`, `last_move_timestamp`, `owner` (flux TCP propriétaire courant) et `last_response` (cache d'idempotence).
+1. **Service rendu par le serveur :** le serveur arbitre des parties de Pendu solo et des duels 1 contre 1 (tour par tour) pour plusieurs clients concurrents : sélection du mot secret (avec catégorie), suivi des lettres essayées et des erreurs, gestion des sessions et reprises après coupure (y compris en duel), application d'un délai maximal par coup (`move_timeout`), gestion de salons et relais de chat.
+2. **Opérations demandées par le client :** `HELLO` (ouverture de session), `RESUME` (reprise après coupure), `NEW_GAME` (démarrage d'une manche solo, avec catégorie/timeout optionnels), `CREATE_DUEL` / `JOIN_DUEL` (création et jonction d'un duel 1v1), `LETTER` (proposition d'une lettre en solo ou en duel), `JOIN_ROOM` / `LEAVE_ROOM` (salons), `CHAT` (envoi de message global ou de salon), `QUIT` (clôture propre avec forfait immédiat si en duel).
+3. **Réponses retournées par le serveur :** `WELCOME` (accueil avec `session_id` et `auth_token`), `STATE` (état courant ou final de la partie solo), `DUEL` (état du duel en réponse directe ou après `RESUME`), `DUEL_STATE` / `DUEL_END` (pushs temps réel vers l'adversaire avec `request_id = 0`, ou fin de duel), `ROOM` (confirmation d'entrée/sortie de salon), `CHAT` (accusé de réception avec le `request_id` de l'émetteur, ou message poussé aux autres clients avec `request_id = 0`), `BYE` (confirmation de fermeture), `ERROR` (erreur applicative normalisée).
+4. **Informations conservées par le serveur pendant une partie :** `session_id`, `auth_token`, `player_name`, `room_id`, `game` (`secret_word` en clair côté serveur uniquement, `guessed_letters`, `max_errors`, `current_errors`, `state`), `duel` (référence vers le `Duel` partagé : `duel_id`, `players`, `turn_index`, `status`, `winner`, `reason`), `theme`, `is_connected`, `disconnect_timestamp`, `move_timeout`, `last_move_timestamp`, `owner` (flux TCP propriétaire courant) et `last_response` (cache d'idempotence).
 5. **Autorité sur les règles :** **uniquement le serveur**. Le client n'a jamais accès au mot secret tant que la partie est `EN_COURS` ; il se contente d'envoyer une lettre et d'afficher l'état calculé par le serveur.
 6. **Vérifications réalisées côté serveur :**
    * *Framing :* taille maximale d'une trame fixée à `8192` octets (`MAX_MESSAGE_SIZE`).
@@ -76,23 +77,28 @@ Toutes les trames échangées sont des objets JSON UTF-8 encadrés par `\n` :
 | Type | Rôle | Champs `payload` obligatoires | Champs `payload` facultatifs | `session_id` requis ? | Réponse attendue | Erreurs possibles (`code`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `HELLO` | Ouvre une nouvelle session | — | `player_name` (`str`, défaut `"Anonyme"`) | Non (`null`) | `WELCOME` | `INVALID_MESSAGE`, `INVALID_STATE` (si session déjà active sur la connexion) |
-| `RESUME` | Reprend une session existante après coupure TCP | `auth_token` (`str`) | — | **Oui** | `STATE` (état de la partie ou `status: "IDLE"`) | `INVALID_MESSAGE`, `UNKNOWN_SESSION`, `PLAYER_NOT_ALLOWED` |
-| `NEW_GAME` | Démarre une nouvelle manche | — | `category_id` (`int`), `timeout` (`int \| float > 0`) | Oui (connexion authentifiée) | `STATE` (`status: "EN_COURS"`) | `UNKNOWN_SESSION`, `INVALID_STATE` (partie déjà en cours) |
-| `LETTER` | Propose une lettre | `letter` (`str`, 1 lettre) | — | Oui | `STATE` (`EN_COURS`, `GAGNE` ou `PERDU`) | `UNKNOWN_SESSION`, `INVALID_STATE`, `INVALID_LETTER`, `TIMEOUT` |
-| `JOIN_ROOM` | Rejoint un salon | `room` (`str`, 1 à 20 car.) | — | Oui | `ROOM` (`room_id`) | `UNKNOWN_SESSION`, `INVALID_MESSAGE` |
-| `LEAVE_ROOM` | Quitte le salon courant | — | — | Oui | `ROOM` (`room_id: null`) | `UNKNOWN_SESSION` |
+| `RESUME` | Reprend une session existante après coupure TCP | `auth_token` (`str`) | — | **Oui** | `STATE` (partie solo ou `status: "IDLE"`) ou `DUEL` (si un duel est actif) | `INVALID_MESSAGE`, `UNKNOWN_SESSION`, `PLAYER_NOT_ALLOWED` |
+| `NEW_GAME` | Démarre une nouvelle manche solo | — | `category_id` (`int`), `timeout` (`int \| float > 0`) | Oui (connexion authentifiée) | `STATE` (`status: "EN_COURS"`) | `UNKNOWN_SESSION`, `INVALID_STATE` (partie déjà en cours) |
+| `CREATE_DUEL` | Crée un duel 1v1 en attente d'un adversaire | — | `duel_id` (`str`, 3 à 12 lettres A-Z ; généré automatiquement si absent) | Oui | `DUEL` (`status: "EN_ATTENTE"`) | `UNKNOWN_SESSION`, `INVALID_STATE`, `INVALID_DUEL_ID`, `DUEL_EXISTS` |
+| `JOIN_DUEL` | Rejoint un duel existant par son code | `duel_id` (`str`) | — | Oui | `DUEL` (`status: "EN_COURS"`) + push `DUEL_STATE` (`request_id: 0`) au créateur | `UNKNOWN_SESSION`, `INVALID_STATE` (duel plein ou déjà dans un duel) |
+| `LETTER` | Propose une lettre (en solo ou en duel) | `letter` (`str`, 1 lettre) | — | Oui | Solo : `STATE` ; Duel : `DUEL` ou `DUEL_END` + push `DUEL_STATE`/`DUEL_END` à l'adversaire | `UNKNOWN_SESSION`, `INVALID_STATE`, `INVALID_LETTER`, `NOT_YOUR_TURN`, `TIMEOUT` |
+| `JOIN_ROOM` | Rejoint un salon (API serveur) | `room` (`str`, 1 à 20 car.) | — | Oui | `ROOM` (`room_id`) | `UNKNOWN_SESSION`, `INVALID_MESSAGE` |
+| `LEAVE_ROOM` | Quitte le salon courant (API serveur) | — | — | Oui | `ROOM` (`room_id: null`) | `UNKNOWN_SESSION` |
 | `CHAT` | Envoie un message de chat | `text` (`str`, 1 à 200 car. après `.strip()`), `scope` (`"global" \| "room"`) | — | Oui | `CHAT` (avec le `request_id` de la requête) + push `CHAT` (`request_id: 0`) aux pairs | `UNKNOWN_SESSION`, `INVALID_MESSAGE`, `INVALID_STATE` (`scope="room"` sans salon) |
-| `QUIT` | Clôture la session (abandonne la manche si `EN_COURS`) | — | — | Oui | `BYE` | `UNKNOWN_SESSION` |
+| `QUIT` | Clôture la session (abandonne la manche solo ou déclare forfait immédiat en duel) | — | — | Oui | `BYE` (+ push `DUEL_END` à l'adversaire si duel en cours) | `UNKNOWN_SESSION` |
 
 #### Messages Serveur → Client
 
 | Type | `request_id` | Contenu du `payload` | Rôle |
 | :--- | :---: | :--- | :--- |
 | `WELCOME` | `= requête` | `session_id`, `auth_token`, `player_name` | Confirme l'ouverture de session et délivre le jeton secret de reprise. |
-| `STATE` | `= requête` | `masked_word`, `errors_left`, `used_letters`, `status`, `max_errors`, `time_left`, `category` (+ `secret_word` si partie terminée). Si aucune partie lancée après `RESUME` : `status: "IDLE"`, `message`. | Transmet l'état autoritaire complet de la partie. |
+| `STATE` | `= requête` | `masked_word`, `errors_left`, `used_letters`, `status`, `max_errors`, `time_left`, `category` (+ `secret_word` si partie terminée). Si aucune partie lancée après `RESUME` : `status: "IDLE"`, `message`. | Transmet l'état autoritaire complet de la partie solo. |
+| `DUEL` | `= requête` | `duel_id`, `status` (`EN_ATTENTE`, `EN_COURS`, `TERMINE`), `players`, `turn`, `masked_word`, `errors_left`, `max_errors`, `used_letters` | Réponse directe à `CREATE_DUEL`, `JOIN_DUEL`, `LETTER` en duel ou `RESUME` en duel. |
+| `DUEL_STATE` | `0` (push) | Identique à `DUEL` | Notifie l'adversaire en temps réel lors de l'arrivée d'un joueur ou d'un coup joué. |
+| `DUEL_END` | `= requête` ou `0` (push) | Identique à `DUEL` + `winner`, `reason` (`"victoire"`, `"défaite"`, `"forfait"`), `secret_word` | Annonce la fin définitive du duel aux deux joueurs. |
 | `ROOM` | `= requête` | `room_id` (`str \| None`), `message` | Confirme le changement de salon. |
 | `CHAT` | `= requête` (émetteur) ou `0` (push aux pairs) | `player`, `scope`, `room_id`, `text` | Accuse réception à l'émetteur (`request_id > 0`) ou pousse le message reçu aux autres clients (`request_id == 0`). |
-| `BYE` | `= requête` | `message`, `status` (`"ABANDONNE"`, `"GAGNE"`, `"PERDU"` ou `null`) | Confirme la clôture définitive de la session côté serveur. |
+| `BYE` | `= requête` | `message`, `status` (`"ABANDONNE"`, `"GAGNE"`, `"PERDU"`, `"TERMINE"` ou `null`) | Confirme la clôture définitive de la session côté serveur. |
 | `ERROR` | `= requête` (ou `0` si erreur de framing/JSON) | `code`, `message` (et pour `TIMEOUT` : état final avec `status: "PERDU"`, `secret_word`, `masked_word`, etc.) | Signale une erreur applicative ou de protocole sans fermer la connexion (sauf trame invalide/trop longue). |
 
 ---
@@ -170,7 +176,10 @@ TCP offre un **flux d'octets continu** (*byte stream*) et non un transport de me
 | `INVALID_MESSAGE` | JSON invalide, champ manquant ou mal typé, trame > 8192 octets, type d'action inconnu, `session_id` absent sur `RESUME`, nom de salon ou texte de chat invalide. |
 | `INVALID_STATE` | `LETTER` sans partie ou sur partie terminée, `NEW_GAME` pendant une partie `EN_COURS`, deuxième `HELLO` sur connexion active, `CHAT` en mode `room` sans salon. |
 | `INVALID_LETTER` | Proposition qui n'est pas une lettre alphabétique unique ou lettre déjà tentée (`InvalidLetterError`, `LetterAlreadyTriedError`). |
-| `UNKNOWN_SESSION` | Commande métier sans session attachée, `RESUME` vers un `session_id` inexistant ou expiré (> 60 s). |
+| `NOT_YOUR_TURN` | `LETTER` envoyé en duel par le joueur dont ce n'est pas le tour. |
+| `INVALID_DUEL_ID` | Code de duel demandé hors format autorisé (3 à 12 lettres ASCII A-Z). |
+| `DUEL_EXISTS` | Tentative de `CREATE_DUEL` avec un code déjà actif sur le serveur. |
+| `UNKNOWN_SESSION` | Commande métier sans session attachée, `RESUME` vers un `session_id` inexistant ou expiré (> 60 s), ou `JOIN_DUEL` vers un code inexistant. |
 | `PLAYER_NOT_ALLOWED` | `RESUME` avec un `auth_token` invalide. |
 | `TIMEOUT` | Dépassement de `move_timeout` (60 s par défaut) lors d'un `LETTER` : le serveur passe la partie à `PERDU` et renvoie le mot secret. |
 | `INTERNAL_ERROR` | Exception inattendue dans un handler : aucune trace interne n'est divulguée au client et la connexion reste active. |
@@ -188,30 +197,35 @@ Le serveur ([server/server.py](server/server.py)) repose sur **`asyncio.start_se
 ## 7. Déconnexion, reprise de session et ambiguïté après coupure
 
 ### 7.1 Mécanisme de reprise (`RESUME`)
-1. **Création des identifiants :** lors du `HELLO`, `GameSession` génère deux UUID4 aléatoires : `session_id` (identifiant public de session) et `auth_token` (jeton secret). Le client enregistre le couple par pseudo dans `session.json` (TTL 60 s).
-2. **Délai de validité (TTL) :** lorsqu'une socket se ferme sans `QUIT`, `recv()` appelle `current_session.handle_disconnect()` qui enregistre `disconnect_timestamp`. La tâche de fond `_cleanup_loop()` purge les sessions déconnectées depuis plus de `60` secondes (`timeout = 60`).
-3. **Preuve d'identité :** à la reconnexion, le client envoie `RESUME` avec `session_id` et `auth_token`. Le serveur vérifie le jeton en temps constant via `secrets.compare_digest(auth_token, self.auth_token)`.
+1. **Création des identifiants :** lors du `HELLO`, `GameSession` génère deux UUID4 aléatoires : `session_id` (identifiant public de session) et `auth_token` (jeton secret). Le client enregistre le couple par pseudo dans `session.json` (TTL 60 s), accompagné du compteur `next_request_id`.
+2. **Délai de validité (TTL) :** lorsqu'une socket se ferme sans `QUIT`, `recv()` appelle `current_session.handle_disconnect()` qui enregistre `disconnect_timestamp`. La tâche de fond `_cleanup_loop()` purge les sessions déconnectées depuis plus de `60` secondes (`timeout = 60`) et vérifie les forfaits de duel (`check_duel_forfeits`).
+3. **Preuve d'identité et restauration :** à la reconnexion, le client envoie `RESUME` avec `session_id` et `auth_token`. Le serveur vérifie le jeton en temps constant via `secrets.compare_digest(auth_token, self.auth_token)`, puis renvoie `DUEL` si le joueur est engagé dans un duel, `STATE` si une partie solo existe, ou `STATE (IDLE)` sinon.
 4. **Gestion multi-socket :** si l'ancienne socket se ferme *après* qu'une nouvelle connexion a déjà repris la session, le bloc `finally` vérifie `if current_session.owner is writer:` avant d'appeler `handle_disconnect()`, évitant ainsi de suspendre la nouvelle connexion.
 5. **Session expirée ou inconnue :** le serveur répond `ERROR` avec `code = "UNKNOWN_SESSION"`.
 
 ### 7.2 Ambiguïté après coupure et idempotence (`request_id`)
 * **Problématique :** si la connexion coupe juste après l'envoi de `LETTER` (avant réception de `STATE`), le client ne sait pas si la lettre a été comptabilisée ou perdue.
 * **Gestion côté serveur ([core/session.py](core/session.py), [server/server.py](server/server.py)) :**
-  * Chaque requête métier validée est enregistrée via `session.save_response(msg.request_id, response)`.
-  * Avant d'appeler le dispatcher, `_dispatch_message` consulte `current_session.get_cached_response(msg.request_id)`. En cas de retransmission du même `request_id`, le serveur **ne réexécute pas `Pendu.guess()`** et renvoie directement la réponse mise en cache.
-* **Comportement côté client :** le client incrémente `next_request_id` à chaque nouvelle requête (`1, 2, ...`). En cas de coupure TCP pendant une requête, `GameClient.request()` lève `ConnectionError` vers l'IHM, qui ferme la socket et propose au joueur de cliquer sur **« Reprendre »** (`RESUME` avec les identifiants de `session.json`) pour retrouver l'état exact enregistré par le serveur sans perdre sa partie.
+  * Chaque requête métier validée est enregistrée via `session.save_response(msg.request_id, response, request_type=msg.type, request_payload=msg.payload)`.
+  * Avant d'appeler le dispatcher, `_dispatch_message` consulte `current_session.get_cached_response(msg.request_id, request_type=msg.type, request_payload=msg.payload)`. En cas de retransmission du même triplet `(request_id, type, payload)`, le serveur **ne réexécute pas `Pendu.guess()`** et renvoie directement la réponse mise en cache, tout en empêchant tout faux cache hit si une commande différente réutilise un ancien `request_id`.
+* **Comportement côté client :** le client incrémente `next_request_id` à chaque nouvelle requête (`1, 2, ...`) et le persiste dans `session.json` afin d'éviter toute collision de `request_id` après redémarrage. En cas de coupure TCP, le joueur clique simplement sur **« Connexion »** avec le même pseudo : `_login()` charge automatiquement la session valide depuis `session.json` et envoie `RESUME` pour retrouver l'état exact (solo ou duel).
 
 ---
 
 ## 8. Extensions implémentées
 
-### B — Salons (`JOIN_ROOM`, `LEAVE_ROOM`)
-* Commandes `JOIN_ROOM` (nom de 1 à 20 caractères) et `LEAVE_ROOM` mettant à jour `session.room_id` et renvoyant `ROOM`.
-* Permet d'isoler les discussions textuelles par salon (extension centrée sur les salons de chat ; le jeu reste individuel par session).
+### A — Jeu joueur contre joueur (`CREATE_DUEL`, `JOIN_DUEL`, `server/duel.py`)
+* Deux joueurs partagent un même mot secret et un compteur d'erreurs commun, en jouant **à tour de rôle** (le créateur commence).
+* **Cycle de vie d'un duel :** `EN_ATTENTE` (après `CREATE_DUEL` avec code choisi de 3–12 lettres ou généré automatiquement) → `EN_COURS` (à l'arrivée du 2e joueur via `JOIN_DUEL`, avec push `DUEL_STATE` au créateur) → `TERMINE` (`DUEL_END` envoyé aux deux joueurs avec `winner`, `reason` et `secret_word`).
+* **Déconnexion et abandon en duel :** une coupure TCP accorde **60 s de grâce** (`FORFAIT_DELAY`) pour revenir via `RESUME` (qui renvoie `DUEL`) ; passé ce délai, l'adversaire gagne par `"forfait"` (`DUEL_END`). Un `QUIT` volontaire déclare le forfait immédiatement et nettoie le duel.
 
-### C — Chat multiplexé en temps réel (`CHAT`)
-* Deux portées supportées : `global` (tous les joueurs connectés) et `room` (uniquement les joueurs ayant le même `room_id`).
-* **Multiplexage sur la même socket TCP :** pour éviter qu'un message chat poussé par le serveur ne soit confondu avec la réponse synchrone d'un `LETTER`, les pushs serveur portent `request_id = 0` tandis que les requêtes clients commencent à `1`. Côté client, `_read_message()` et `poll()` (appelé toutes les 200 ms par l'IHM) rangent les `request_id == 0` dans `self.inbox`.
+### B — Salons (`JOIN_ROOM`, `LEAVE_ROOM`)
+* Commandes `JOIN_ROOM` (nom de 1 à 20 caractères) et `LEAVE_ROOM` implémentées côté protocole/serveur (`session.room_id`, réponse `ROOM`, chat filtré par salon côté serveur).
+* *Note de périmètre :* les commandes `CREATE_ROOM` / `LIST_ROOMS` ne sont pas implémentées ; côté IHM, l'interface a été recentrée sur le **chat global** et les **duels 1v1** (Extension A).
+
+### C — Chat et notifications temps réel multiplexés (`CHAT`, `DUEL_STATE`, `DUEL_END`)
+* Deux portées supportées côté serveur : `global` (tous les joueurs connectés, exposé dans l'onglet Chat de l'IHM) et `room` (joueurs partageant le même `room_id`).
+* **Multiplexage sur la même socket TCP :** pour éviter qu'un message poussé par le serveur (`CHAT`, `DUEL_STATE`, `DUEL_END`) ne soit confondu avec la réponse synchrone d'un `LETTER`, les pushs serveur portent `request_id = 0` tandis que les requêtes clients commencent à `1`. Côté client, `_read_message()` et `poll()` (appelé toutes les 200 ms par l'IHM) rangent les `request_id == 0` dans `self.inbox`.
 
 ### D — Chronomètre côté serveur (`move_timeout`)
 * `GameSession` mesure le temps écoulé depuis le dernier coup (`last_move_timestamp`, défaut `60.0` s, configurable via `--timeout` ou `NEW_GAME`).
@@ -222,7 +236,7 @@ Le serveur ([server/server.py](server/server.py)) repose sur **`asyncio.start_se
 * `test_ipv6_connection` valide explicitement l'échange `HELLO`/`WELCOME` sur `::1`, et `docker-compose.yml` configure un réseau bridge dual-stack (`172.28.0.0/16` et `fd00:dead:beef::/64`).
 
 ### G — Sécurité TLS
-* **Implémentation :** serveur `asyncio` avec `ssl.Purpose.CLIENT_AUTH` (`certs/server.crt` et `certs/server.key`, configurables via `SSL_CERT_FILE` / `SSL_KEY_FILE`) ; client avec `ssl.Purpose.SERVER_AUTH` et épinglage de certificat (`CERT_REQUIRED`). La clé privée `certs/server.key` est exclue du suivi Git et de l'image Docker.
+* **Implémentation :** serveur `asyncio` avec `ssl.Purpose.CLIENT_AUTH` (`certs/server.crt` avec SAN `DNS:localhost, IP:127.0.0.1, IP:::1` et `certs/server.key`, configurables via `SSL_CERT_FILE` / `SSL_KEY_FILE`) ; client avec `ssl.Purpose.SERVER_AUTH` et épinglage de certificat (`CERT_REQUIRED`). La clé privée `certs/server.key` est exclue du suivi Git et de l'image Docker : si elle n'est pas montée dans Docker, [docker-entrypoint.sh](docker-entrypoint.sh) bascule automatiquement sur `--no-tls`, et le client respecte le drapeau `use_tls` annoncé lors de la découverte UDP.
 * **Ce que TLS apporte :**
   1. **Confidentialité :** chiffrement de bout en bout du flux TCP (empêche l'écoute du chat, des lettres et surtout du `auth_token`).
   2. **Intégrité transport :** empêche la modification silencieuse des trames en transit.
@@ -261,12 +275,12 @@ Le serveur ([server/server.py](server/server.py)) repose sur **`asyncio.start_se
 4. **Plusieurs échanges client ↔ serveur :** clics sur les touches `A–Z` (`LETTER` → `STATE`).
 5. **Partie gagnée ou perdue :** fin de manche (`GAGNE` ou `PERDU` + mot révélé) → **Nouvelle manche** redevient cliquable.
 6. **Traitement d'un message invalide :** vérifié par les tests automatisés (`test_malformed_message_returns_invalid_message`, `test_oversized_message_returns_error_and_closes_connection`, `test_invalid_letter_returns_invalid_letter`).
-7. **Plusieurs clients simultanés :** lancer un second `python -m client.gui` avec un autre pseudo, jouer indépendamment et tester le chat global / par salon.
-8. **Déconnexion d'un client :** fermer le client (ou couper la connexion) pendant une partie `EN_COURS` (le serveur suspend la session pour 60 s).
-9. **Reconnexion et reprise de session :** relancer le client avec le même pseudo et cliquer sur **Reprendre** (`RESUME` → `STATE` avec progression intacte).
+7. **Plusieurs clients simultanés :** lancer un second `python -m client.gui` avec un autre pseudo, jouer en solo ou en **Duel 1v1** (Créer / Rejoindre avec un code) et tester le chat global.
+8. **Déconnexion d'un client :** fermer le client (ou couper la connexion) pendant une partie solo ou un duel `EN_COURS` (le serveur suspend la session pour 60 s).
+9. **Reconnexion et reprise de session :** relancer le client avec le même pseudo et cliquer sur **Connexion** (`_login()` détecte la session valide dans `session.json` et envoie `RESUME` → `STATE` ou `DUEL` avec progression intacte).
 
 ### Validation par tests automatisés
 ```powershell
 pytest -v
 ```
-Suite complète : **137 tests passés** (`core`, `protocol`, `server`, `client`, `gui`, intégration TCP/TLS/IPv6).
+Suite complète : **159 tests passés** (`core`, `protocol`, `server`, `duel`, `client`, `gui`, intégration TCP/TLS/IPv6).
