@@ -43,25 +43,26 @@ def make_app() -> HangmanApp:
     app.root = FakeRoot()
     app.timer_var = FakeStringVar()
     app._timer_started_at = None
+    app._turn_duration = 30.0
     app._timer_after_id = None
     return app
 
 
-def test_timer_updates_and_stops_with_elapsed_time(monkeypatch):
+def test_timer_updates_and_stops_with_countdown(monkeypatch):
     now = [100.0]
     monkeypatch.setattr("client.gui.time.monotonic", lambda: now[0])
     app = make_app()
 
     app._start_timer()
-    assert app.timer_var.value == "Temps : 00:00"
+    assert app.timer_var.value == "Temps : 00:30"
 
-    now[0] = 165.0
+    now[0] = 110.0
     app.root.callbacks[app._timer_after_id]()
-    assert app.timer_var.value == "Temps : 01:05"
+    assert app.timer_var.value == "Temps : 00:20"
 
-    now[0] = 200.0
-    assert app._stop_timer() == "01:40"
-    assert app.timer_var.value == "Temps : 01:40"
+    now[0] = 115.0
+    assert app._stop_timer() == "00:15"
+    assert app.timer_var.value == "Temps : 00:30"
     assert app._timer_started_at is None
     assert app._timer_after_id is None
     assert app.root.cancelled == ["2"]
@@ -71,7 +72,7 @@ def test_timer_formats_durations_over_an_hour():
     assert HangmanApp._format_elapsed(3_661.0) == "61:01"
 
 
-def test_duel_timer_starts_once_and_stops_when_duel_ends(app_instance, monkeypatch):
+def test_duel_timer_syncs_and_stops_when_duel_ends(app_instance, monkeypatch):
     start_timer = MagicMock()
     stop_timer = MagicMock()
     monkeypatch.setattr(app_instance, "_start_timer", start_timer)
@@ -85,15 +86,14 @@ def test_duel_timer_starts_once_and_stops_when_duel_ends(app_instance, monkeypat
         "errors_left": 6,
         "max_errors": 6,
         "used_letters": [],
+        "time_left": 30.0,
     }
 
     app_instance._show_duel(active_payload)
     assert start_timer.call_count == 1
+    start_timer.assert_called_with(30.0)
 
     app_instance._timer_started_at = 100.0
-    app_instance._show_duel(active_payload)
-    assert start_timer.call_count == 1
-
     app_instance._show_duel({**active_payload, "status": "TERMINE", "turn": None})
     stop_timer.assert_called_once_with()
 
@@ -373,3 +373,49 @@ def test_gui_login_resumes_duel(app_instance):
     app_instance.controller.connect.assert_not_called()
     assert app_instance._duel_id == "ALPHA"
     assert "ALPHA" in app_instance.room_var.get()
+
+
+def test_gui_auto_discovery_single_and_multiple_servers(app_instance, monkeypatch):
+    login_mock = MagicMock()
+    monkeypatch.setattr(app_instance, "_login", login_mock)
+
+    srv1 = {"display": "Srv1 (127.0.0.1:8888)", "endpoints": [{"host": "127.0.0.1"}], "port": 8888, "use_tls": True}
+    srv2 = {"display": "Srv2 (127.0.0.1:8889)", "endpoints": [{"host": "127.0.0.1"}], "port": 8889, "use_tls": False}
+
+    # 1 serveur -> sélectionne et connecte directement
+    app_instance._on_discovered([srv1])
+    assert app_instance.selected_endpoints == [{"host": "127.0.0.1"}]
+    assert login_mock.call_count == 1
+
+    # Plusieurs serveurs -> affiche la liste déroulante, puis connecte au choix
+    app_instance._on_discovered([srv1, srv2])
+    assert set(app_instance.discovered_servers.keys()) == {srv1["display"], srv2["display"]}
+    assert login_mock.call_count == 1
+
+    app_instance._on_server_selected(srv2["display"])
+    assert app_instance.port_var.get() == "8889"
+    assert app_instance.client.use_tls is False
+    assert login_mock.call_count == 2
+
+
+def test_gui_duel_rematch_button_states(app_instance):
+    app_instance.client.player_name = "Alice"
+    end_payload = {
+        "duel_id": "AMIS",
+        "status": "TERMINE",
+        "players": ["Alice", "Bob"],
+        "turn": None,
+        "masked_word": "P Y T H O N",
+        "errors_left": 6,
+        "max_errors": 6,
+        "used_letters": [],
+        "winner": "Alice",
+        "rematch_votes": [],
+    }
+    app_instance._show_duel(end_payload)
+    assert app_instance.rematch_btn.cget("state") == "normal"
+    assert app_instance._last_duel_id == "AMIS"
+
+    app_instance._show_duel({**end_payload, "rematch_votes": ["Alice"]})
+    assert app_instance.rematch_btn.cget("state") == "disabled"
+    assert app_instance.rematch_btn.cget("text") == "En attente..."

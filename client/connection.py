@@ -311,7 +311,7 @@ class GameClient:
 
         Renvoie True si le message a été rangé (c'est un push), False sinon.
         """
-        if msg.request_id == 0 and msg.type in ("CHAT", "DUEL_STATE", "DUEL_END"):
+        if msg.request_id == 0 and msg.type in ("CHAT", "DUEL_STATE", "DUEL_END", "STATE"):
             self.inbox.append({"type": msg.type, **msg.payload})
             return True
         return False
@@ -396,6 +396,11 @@ class GameClient:
     def join_duel(self, duel_id: str) -> Message:
         """Rejoint un duel existant. Renvoie DUEL (status EN_COURS)."""
         return self.request("JOIN_DUEL", {"duel_id": duel_id})
+
+    def rematch_duel(self, duel_id: str | None = None) -> Message:
+        """Demande une revanche sur le dernier duel terminé."""
+        payload = {"duel_id": duel_id} if duel_id is not None else {}
+        return self.request("REMATCH_DUEL", payload)
 
     
 

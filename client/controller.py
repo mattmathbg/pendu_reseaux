@@ -67,3 +67,7 @@ class GameController:
     def join_duel(self, duel_id: str) -> Message:
         """Tente de rejoindre un duel existant avec son code."""
         return self.client.join_duel(duel_id)
+
+    def rematch_duel(self, duel_id: str | None = None) -> Message:
+        """Demande une revanche pour rejouer un duel terminé."""
+        return self.client.rematch_duel(duel_id)

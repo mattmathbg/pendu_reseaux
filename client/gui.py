@@ -60,16 +60,20 @@ class HangmanApp:
         self.controller = GameController(self.client)
         self._gui_queue: queue.Queue = queue.Queue()
         self._timer_started_at: float | None = None
+        self._turn_duration: float = 30.0
         self._timer_after_id: str | None = None
         self.chat_history: list[dict] = []
         self._duel_id: str | None = None
+        self._last_duel_id: str | None = None
+        self.discovered_servers: dict[str, dict] = {}
 
         self.host_var = tk.StringVar(value=self.client.host)
         self.port_var = tk.StringVar(value=str(self.client.port))
         self.pseudo_var = tk.StringVar(value=self.client.player_name or "Joueur")
+        self.server_var = tk.StringVar(value="Choisir un serveur...")
         self.tls_var = tk.BooleanVar(value=True)
         self.word_var = tk.StringVar(value="_ _ _ _ _")
-        self.timer_var = tk.StringVar(value="Temps : 00:00")
+        self.timer_var = tk.StringVar(value="Temps : 00:30")
         self.info_var = tk.StringVar(value="Essais restants : 6 / 6")
         self.theme_var = tk.StringVar(value="Catégorie : -")
         self.category_var = tk.StringVar(value=CATEGORIES[0])
@@ -101,7 +105,15 @@ class HangmanApp:
         _w(ctk.CTkEntry, top, textvariable=self.pseudo_var, width=120).bind("<Return>", lambda _: self.connect_or_disconnect())
         self.tls_label = _w(ctk.CTkLabel, top, text="TLS 🔒", text_color="#10B981", font=(MONO, 12, "bold"))
         self.connect_btn = _w(ctk.CTkButton, top, text="Connexion", width=100, command=self.connect_or_disconnect)
-        self.discover_btn = _w(ctk.CTkButton, top, text="Découvrir", width=90, command=self.discover_local_servers)
+        self.server_menu = _w(
+            ctk.CTkOptionMenu,
+            top,
+            variable=self.server_var,
+            values=["Choisir un serveur..."],
+            width=220,
+            command=self._on_server_selected,
+        )
+        self.server_menu.pack_forget()
         self.session_info_label = _w(ctk.CTkLabel, self.root, {"anchor": "w", "padx": 10}, text="Déconnecté")
 
         self.tabview = _w(ctk.CTkTabview, self.root, {"fill": "both", "expand": True, "padx": 8, "pady": 4})
@@ -129,6 +141,14 @@ class HangmanApp:
         _w(ctk.CTkButton, duel_row, text="Créer un duel", command=self._create_duel_action)
         self.duel_entry = _w(ctk.CTkEntry, duel_row, width=180, placeholder_text="Code du duel (3-12 lettres)")
         _w(ctk.CTkButton, duel_row, text="Rejoindre", command=self._join_duel_action)
+        self.rematch_btn = _w(
+            ctk.CTkButton,
+            duel_row,
+            text="Rejouer",
+            state="disabled",
+            fg_color=THEME["disabled"],
+            command=self._rematch_duel_action,
+        )
         _w(ctk.CTkLabel, game, {"pady": 2}, textvariable=self.room_var, text_color="#9CA3AF")
         self.board = _w(ctk.CTkFrame, game, {"fill": "both", "expand": True}, fg_color="transparent")
 
@@ -214,16 +234,17 @@ class HangmanApp:
     # --- CONNEXION, REPRISE, DÉCOUVERTE ---
 
     def connect_or_disconnect(self) -> None:
-        """Connecte l'utilisateur ou ferme sa connexion selon l'état actuel."""
+        """Connecte l'utilisateur (avec découverte auto) ou ferme sa connexion."""
         if self.client.is_connected():
             if self.client.player_name and self.client.session_id:
                 self.client.save_session("session.json")
             self.client.close()
             self.connect_btn.configure(text="Connexion")
+            self.server_menu.pack_forget()
             self._status("Déconnecté")
             self._set_new_game_enabled(True)
         else:
-            self._login()
+            self.discover_local_servers()
 
     def _login(self) -> None:
         """Reprend une session enregistrée ou crée une nouvelle connexion."""
@@ -273,8 +294,9 @@ class HangmanApp:
             self.update_from_state(resp)
 
     def discover_local_servers(self) -> None:
-        """Lance la découverte réseau dans un thread séparé."""
-        self.discover_btn.configure(state="disabled", text="Recherche...")
+        """Lance la découverte réseau dans un thread séparé avant la connexion."""
+        self.connect_btn.configure(state="disabled", text="Recherche...")
+        self.server_menu.pack_forget()
 
         def work() -> None:
             """Effectue la recherche puis transmet son résultat à l'interface."""
@@ -287,21 +309,34 @@ class HangmanApp:
         threading.Thread(target=work, daemon=True).start()
 
     def _on_discovered(self, result) -> None:
-        """Affiche les serveurs trouvés ou les erreurs de découverte."""
-        self.discover_btn.configure(state="normal", text="Découvrir")
-        if isinstance(result, Exception):
-            messagebox.showerror("Découverte", str(result))
-        elif not result:
-            messagebox.showinfo("Découverte", "Aucun serveur de Pendu trouvé sur le réseau local.")
+        """Sélectionne le serveur découvert (ou liste déroulante si multiple) puis connecte."""
+        self.connect_btn.configure(state="normal", text="Connexion")
+        if isinstance(result, Exception) or not result:
+            self.discovered_servers = {}
+            self.server_menu.pack_forget()
+            self.selected_endpoints = [{"host": "127.0.0.1"}]
+            self._login()
         elif len(result) == 1:
+            self.discovered_servers = {}
+            self.server_menu.pack_forget()
             self._apply_server(result[0])
+            self._login()
         else:
-            dialog = ctk.CTkToplevel(self.root)
-            dialog.title("Serveurs détectés")
-            dialog.transient(self.root)
-            for s in result:
-                ctk.CTkButton(dialog, text=s["display"],
-                              command=lambda s=s: (self._apply_server(s), dialog.destroy())).pack(padx=10, pady=4)
+            self.discovered_servers = {s["display"]: s for s in result}
+            displays = list(self.discovered_servers.keys())
+            self.server_menu.configure(values=displays)
+            self.server_var.set("Choisir un serveur...")
+            self.server_menu.pack(side="left", padx=4, after=self.connect_btn)
+            self._status(f"{len(result)} serveurs détectés : choisissez un serveur dans la liste.")
+
+    def _on_server_selected(self, display: str) -> None:
+        """Applique le serveur choisi dans la liste déroulante et lance la connexion."""
+        server = self.discovered_servers.get(display)
+        if not server:
+            return
+        self._apply_server(server)
+        self.server_menu.pack_forget()
+        self._login()
 
     def _apply_server(self, s: dict) -> None:
         """Applique les paramètres réseau du serveur découvert."""
@@ -390,29 +425,34 @@ class HangmanApp:
         status = self._apply_state_payload(p)
         if status == "EN_COURS":
             self._show_game_widgets()
+            self._start_timer(p.get("time_left", 30.0))
+            if p.get("turn_timed_out"):
+                self.info_var.set("Temps écoulé ! +1 erreur. Nouvel essai !")
         else:
             self._hide_game_widgets()
         self._set_new_game_enabled(status != "EN_COURS")
-        if status == "EN_COURS" and self._timer_started_at is None:
-            self._start_timer()
-        elif status in END_MESSAGES:
+        if status in END_MESSAGES:
             self._end_game(p, status)
 
     def _handle_timeout_error(self, p: dict) -> None:
-        """Resynchronise l'interface lorsque le serveur prononce une défaite par TIMEOUT."""
+        """Resynchronise l'interface lorsque le serveur signale un TIMEOUT."""
         if "masked_word" in p:
             self._apply_state_payload(p)
-        elapsed = self._stop_timer()
-        self._keys(state="disabled")
-        self._hide_game_widgets()
-        self._set_new_game_enabled(True)
-        self.info_var.set(END_MESSAGES["PERDU"])
-        details = p.get("message") or "Délai maximal dépassé : la partie est perdue."
-        if elapsed:
-            details += f"\n\n⏱ Temps écoulé : {elapsed}"
-        if p.get("secret_word"):
-            details += f"\n\n📖 Le mot était : {p['secret_word']}"
-        messagebox.showwarning("Temps dépassé", details)
+        if p.get("status") == "PERDU":
+            elapsed = self._stop_timer()
+            self._keys(state="disabled")
+            self._hide_game_widgets()
+            self._set_new_game_enabled(True)
+            self.info_var.set(END_MESSAGES["PERDU"])
+            details = p.get("message") or "Délai maximal dépassé : la partie est perdue."
+            if elapsed:
+                details += f"\n\n⏱ Temps écoulé : {elapsed}"
+            if p.get("secret_word"):
+                details += f"\n\n📖 Le mot était : {p['secret_word']}"
+            messagebox.showwarning("Temps dépassé", details)
+        else:
+            self._start_timer(p.get("time_left", 30.0))
+            self.info_var.set(p.get("message") or "Temps écoulé ! +1 erreur.")
 
     def _set_new_game_enabled(self, enabled: bool) -> None:
         """Active ou grise le bouton « Nouvelle manche » selon l'état de la partie."""
@@ -463,25 +503,28 @@ class HangmanApp:
         minutes, seconds = divmod(int(elapsed), 60)
         return f"{minutes:02d}:{seconds:02d}"
 
-    def _start_timer(self) -> None:
-        """Démarre ou redémarre le chronomètre de la partie."""
+    def _start_timer(self, seconds: float = 30.0) -> None:
+        """Démarre ou redémarre le minuteur dégressif du tour courant."""
         if self._timer_after_id is not None:
             self.root.after_cancel(self._timer_after_id)
+        self._turn_duration = max(0.0, float(seconds))
         self._timer_started_at = time.monotonic()
-        self.timer_var.set("Temps : 00:00")
+        self.timer_var.set(f"Temps : {self._format_elapsed(self._turn_duration)}")
         self._timer_after_id = self.root.after(200, self._tick_timer)
 
     def _tick_timer(self) -> None:
-        """Actualise périodiquement le temps écoulé."""
+        """Actualise périodiquement le compte à rebours du tour."""
         self._timer_after_id = None
         if self._timer_started_at is None:
             return
         elapsed = time.monotonic() - self._timer_started_at
-        self.timer_var.set(f"Temps : {self._format_elapsed(elapsed)}")
-        self._timer_after_id = self.root.after(200, self._tick_timer)
+        remaining = max(0.0, self._turn_duration - elapsed)
+        self.timer_var.set(f"Temps : {self._format_elapsed(remaining)}")
+        if remaining > 0:
+            self._timer_after_id = self.root.after(200, self._tick_timer)
 
     def _stop_timer(self) -> str | None:
-        """Arrête le chronomètre et retourne la durée finale."""
+        """Arrête le minuteur et retourne le temps écoulé sur le tour."""
         if self._timer_started_at is None:
             return None
         elapsed = self._format_elapsed(time.monotonic() - self._timer_started_at)
@@ -489,7 +532,7 @@ class HangmanApp:
         if self._timer_after_id is not None:
             self.root.after_cancel(self._timer_after_id)
             self._timer_after_id = None
-        self.timer_var.set(f"Temps : {elapsed}")
+        self.timer_var.set("Temps : 00:30")
         return elapsed
 
     # --- CHAT GLOBAL ---
@@ -548,10 +591,13 @@ class HangmanApp:
         """Relit les messages poussés sans bloquer, puis se reprogramme."""
         try:
             for message in self.controller.poll():
-                if message.get("type") in ("DUEL_STATE", "DUEL_END"):
+                msg_type = message.get("type")
+                if msg_type in ("DUEL_STATE", "DUEL_END"):
                     self._show_duel(message)
-                    if message["type"] == "DUEL_END":
+                    if msg_type == "DUEL_END":
                         messagebox.showinfo("Fin du duel", f"Vainqueur : {message.get('winner') or 'personne'}")
+                elif msg_type == "STATE":
+                    self.update_from_state(type("PushState", (), {"payload": message})())
                 else:
                     self._add_chat_line(message)
         except (ConnectionError, OSError):
@@ -615,6 +661,16 @@ class HangmanApp:
         self._show_duel(resp.payload)
         messagebox.showinfo("Duel rejoint", "Vous avez rejoint la partie !")
 
+    def _rematch_duel_action(self) -> None:
+        """Demande au serveur de relancer une manche avec le même adversaire."""
+        resp = self._do(self.controller.rematch_duel, self._last_duel_id, title="Rejouer")
+        if resp is None:
+            return
+        if resp.type != "DUEL":
+            messagebox.showwarning("Duel", "Réponse inattendue du serveur pour la revanche.")
+            return
+        self._show_duel(resp.payload)
+
     def _show_duel(self, p: dict) -> None:
         """Synchronise l'affichage complet et le tour courant d'un duel."""
         status = p.get("status", "INCONNU")
@@ -625,6 +681,8 @@ class HangmanApp:
             self.room_var.set(f"Duel créé | Code : {duel_id} | En attente d'un adversaire")
         else:
             self.room_var.set(f"Duel {status} | Code : {duel_id} | {players} | Tour : {turn or '-'}")
+        if p.get("turn_timed_out") and status == "EN_COURS":
+            self.info_var.set(f"Temps écoulé ! +1 erreur, c'est au tour de {turn}.")
         self.word_var.set("  ".join(p.get("masked_word", "").replace(" ", "")))
 
         max_errors = p.get("max_errors", 6)
@@ -641,13 +699,26 @@ class HangmanApp:
             self._keys(state="disabled", fg_color=THEME["key"])
             if turn == self.client.player_name:
                 self._keys(state="normal")
-            if self._timer_started_at is None:
-                self._start_timer()
+            self._start_timer(p.get("time_left", 30.0))
+            if hasattr(self, "rematch_btn"):
+                self.rematch_btn.configure(state="disabled", text="Rejouer", fg_color=THEME["disabled"])
         else:
             self._hide_game_widgets()
             self._keys(state="disabled")
             if self._timer_started_at is not None:
                 self._stop_timer()
+            if hasattr(self, "rematch_btn"):
+                if status == "TERMINE" and len(p.get("players", [])) == 2:
+                    votes = p.get("rematch_votes", [])
+                    if self.client.player_name in votes:
+                        self.rematch_btn.configure(state="disabled", text="En attente...", fg_color=THEME["disabled"])
+                        self.room_var.set(f"Duel terminé | Rejouer : attente de l'adversaire...")
+                    else:
+                        self.rematch_btn.configure(state="normal", text="Rejouer", fg_color=THEME["key"])
+                        if votes:
+                            self.room_var.set(f"Duel terminé | {votes[0]} veut rejouer !")
+                else:
+                    self.rematch_btn.configure(state="disabled", text="Rejouer", fg_color=THEME["disabled"])
 
         for letter in p.get("used_letters", []):
             key = letter.upper()
@@ -657,6 +728,8 @@ class HangmanApp:
 
         self._set_new_game_enabled(status not in ("EN_ATTENTE", "EN_COURS"))
         if status == "TERMINE":
+            if duel_id:
+                self._last_duel_id = duel_id
             self._duel_id = None
 
 

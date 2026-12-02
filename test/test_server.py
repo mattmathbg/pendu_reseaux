@@ -596,7 +596,7 @@ async def test_sender_gets_own_request_id_not_zero():
     assert response.request_id == 7
 
 
-async def test_letter_timeout_marks_game_lost_and_allows_new_game():
+async def test_letter_timeout_adds_error_and_loses_at_max_errors():
     srv = Server(port=0, move_timeout=0.01)
     session = srv.sessions.create_session("Alice", move_timeout=0.01)
     # 1. Démarrer une nouvelle partie
@@ -606,27 +606,110 @@ async def test_letter_timeout_marks_game_lost_and_allows_new_game():
     assert resp1.type == "STATE"
     assert session.game.state == GameState.IN_PROGRESS
 
-    # 2. Attendre que le timeout de coup expire
+    # 2. Attendre que le timeout de coup expire : +1 erreur, partie toujours EN_COURS
     await asyncio.sleep(0.02)
     assert session.is_timed_out() is True
-
-    # 3. Proposer une lettre doit renvoyer TIMEOUT et marquer la partie comme LOST
     resp2, _ = await srv._dispatch_message(
         Message(type="LETTER", request_id=2, session_id=session.session_id, payload={"letter": "E"}), session
     )
     assert resp2.type == "ERROR"
     assert resp2.payload["code"] == "TIMEOUT"
-    assert resp2.payload["status"] == "PERDU"
-    assert resp2.payload["secret_word"] == session.game.secret_word
+    assert resp2.payload["status"] == "EN_COURS"
+    assert resp2.payload["errors_left"] == session.game.max_errors - 1
+
+    # 3. Atteindre max_errors par timeouts doit marquer la partie PERDU
+    session.game.current_errors = session.game.max_errors - 1
+    await asyncio.sleep(0.02)
+    resp3, _ = await srv._dispatch_message(
+        Message(type="LETTER", request_id=3, session_id=session.session_id, payload={"letter": "A"}), session
+    )
+    assert resp3.type == "ERROR"
+    assert resp3.payload["code"] == "TIMEOUT"
+    assert resp3.payload["status"] == "PERDU"
+    assert resp3.payload["secret_word"] == session.game.secret_word
     assert session.game.state == GameState.LOST
     assert session.game.is_finished() is True
 
     # 4. Le joueur peut alors démarrer une NOUVELLE partie sans deadlock
-    resp3, _ = await srv._dispatch_message(
-        Message(type="NEW_GAME", request_id=3, session_id=session.session_id), session
+    resp4, _ = await srv._dispatch_message(
+        Message(type="NEW_GAME", request_id=4, session_id=session.session_id), session
     )
-    assert resp3.type == "STATE"
+    assert resp4.type == "STATE"
     assert session.game.state == GameState.IN_PROGRESS
+
+
+async def test_duel_turn_timeout_adds_error_and_passes_turn():
+    srv = Server(port=0, move_timeout=0.01)
+    alice = srv.sessions.create_session("Alice", move_timeout=0.01)
+    bob = srv.sessions.create_session("Bob", move_timeout=0.01)
+    await srv._dispatch_message(Message(type="CREATE_DUEL", request_id=1, session_id=alice.session_id, payload={"duel_id": "TESTDUEL"}), alice)
+    await srv._dispatch_message(Message(type="JOIN_DUEL", request_id=1, session_id=bob.session_id, payload={"duel_id": "TESTDUEL"}), bob)
+
+    duel = srv.duels["TESTDUEL"]
+    assert duel.turn_name == "Alice"
+    await asyncio.sleep(0.02)
+    await srv.check_turn_timeouts()
+    assert duel.game.current_errors == 1
+    assert duel.turn_name == "Bob"
+    assert duel.status == "EN_COURS"
+
+
+async def test_duel_rematch_requires_both_players(monkeypatch):
+    monkeypatch.setattr("server.server.get_word_from_api", lambda *a, **k: ("RESEAU", "INFORMATIQUE"))
+    srv = Server(port=0)
+    alice = srv.sessions.create_session("Alice")
+    bob = srv.sessions.create_session("Bob")
+    await srv._dispatch_message(Message(type="CREATE_DUEL", request_id=1, session_id=alice.session_id, payload={"duel_id": "REJOUER"}), alice)
+    await srv._dispatch_message(Message(type="JOIN_DUEL", request_id=1, session_id=bob.session_id, payload={"duel_id": "REJOUER"}), bob)
+
+    duel = srv.duels["REJOUER"]
+    duel.forfeit(bob)
+    srv._end_duel(duel)
+    assert "REJOUER" in srv.finished_duels
+
+    # Alice clique sur Rejouer -> attente de Bob
+    r1, _ = await srv._dispatch_message(Message(type="REMATCH_DUEL", request_id=2, session_id=alice.session_id, payload={"duel_id": "REJOUER"}), alice)
+    assert r1.type == "DUEL"
+    assert r1.payload["status"] == "TERMINE"
+    assert r1.payload["rematch_votes"] == ["Alice"]
+
+    # Bob clique sur Rejouer -> la manche redémarre
+    r2, _ = await srv._dispatch_message(Message(type="REMATCH_DUEL", request_id=2, session_id=bob.session_id, payload={"duel_id": "REJOUER"}), bob)
+    assert r2.type == "DUEL"
+    assert r2.payload["status"] == "EN_COURS"
+    assert "REJOUER" in srv.duels
+    assert alice.duel is srv.duels["REJOUER"]
+    assert bob.duel is srv.duels["REJOUER"]
+
+
+async def test_server_persists_and_reloads_sessions(tmp_path, monkeypatch):
+    monkeypatch.setattr("server.server.get_word_from_api", lambda *a, **k: ("PYTHON", "INFORMATIQUE"))
+    sessions_path = str(tmp_path / "server_sessions.json")
+    srv1 = Server(port=0, sessions_file=sessions_path)
+    hello_resp, session = await srv1._dispatch_message(
+        Message(type="HELLO", request_id=1, payload={"player_name": "Mateo"}), None
+    )
+    await srv1._dispatch_message(Message(type="NEW_GAME", request_id=2, session_id=session.session_id), session)
+    session.handle_disconnect()
+    srv1.sessions.save_sessions()
+
+    # Nouveau serveur qui recharge le fichier JSON
+    srv2 = Server(port=0, sessions_file=sessions_path)
+    assert session.session_id in srv2.sessions.sessions
+    resume_resp, resumed = await srv2._dispatch_message(
+        Message(
+            type="RESUME",
+            request_id=3,
+            session_id=hello_resp.session_id,
+            payload={"auth_token": hello_resp.payload["auth_token"]},
+        ),
+        None,
+    )
+    assert resume_resp.type == "STATE"
+    assert resumed is not None
+    assert resumed.player_name == "Mateo"
+    assert resumed.game is not None
+    assert resumed.game.secret_word == "PYTHON"
 
 
 async def test_new_game_in_progress_does_not_call_api_or_overwrite_theme(monkeypatch):

@@ -64,7 +64,8 @@ class Server:
         use_tls: bool = False,
         server_name: str = "Serveur Pendu M1",
         enable_discovery: bool = True,
-        move_timeout: float = 60.0,
+        move_timeout: float = 30.0,
+        sessions_file: str | None = None,
     ) -> None:
         """Configure les paramètres réseau, les sessions et les gestionnaires de messages."""
         # Par défaut, écoute sur toutes les interfaces réseau (Dual-Stack IPv4 et IPv6)
@@ -73,9 +74,10 @@ class Server:
         else:
             self.host = host
         self.port = port
-        self.sessions = SessionManager(timeout=60)
+        self.sessions = SessionManager(timeout=60, storage_path=sessions_file)
         self.dispatcher = MessageDispatcher()
         self.duels: dict[str, Duel] = {}
+        self.finished_duels: dict[str, Duel] = {}
         self.use_tls = use_tls  # Indique si le serveur doit utiliser TLS/SSL
         self.server_name = server_name
         self.enable_discovery = enable_discovery
@@ -107,6 +109,7 @@ class Server:
         self.dispatcher.register("CHAT")(self._handle_chat)
         self.dispatcher.register("CREATE_DUEL")(self._handle_create_duel)
         self.dispatcher.register("JOIN_DUEL")(self._handle_join_duel)
+        self.dispatcher.register("REMATCH_DUEL")(self._handle_rematch_duel)
 
     async def send_message(self, writer: asyncio.StreamWriter, msg: Message) -> None:
         """Sérialise, encadre avec \\n et envoie le message."""
@@ -185,6 +188,7 @@ class Server:
         finally:
             if current_session is not None and current_session.owner is writer:
                 current_session.handle_disconnect()
+                self.sessions.save_sessions()
                 duel = current_session.duel
                 duel_state = f"{duel.duel_id} ({duel.status})" if duel else "aucun"
                 print(
@@ -320,6 +324,7 @@ class Server:
 
         # Reconnexion validée : on réinitialise le timer de coup et on renvoie l'état
         session.reset_move_timer()
+        self.sessions.save_sessions()
         if session.duel is not None:
             response = self._duel_message("DUEL", msg.request_id, session, session.duel)
         elif session.game:
@@ -351,6 +356,7 @@ class Server:
         if isinstance(custom_timeout, (int, float)) and not isinstance(custom_timeout, bool) and custom_timeout > 0:
             session.move_timeout = float(custom_timeout)
         session.reset_move_timer()
+        self.sessions.save_sessions()
         return self._build_state_message(msg.request_id, session)
 
     async def _handle_letter(self, msg: Message, session: GameSession) -> Message:
@@ -369,11 +375,17 @@ class Server:
             )
 
         if session.is_timed_out():
-            session.game.state = GameState.LOST
+            session.game.current_errors += 1
+            if session.game.current_errors >= session.game.max_errors:
+                session.game.state = GameState.LOST
+            else:
+                session.reset_move_timer()
+            self.sessions.save_sessions()
             payload = self._state_payload(session)
             payload["code"] = "TIMEOUT"
+            payload["turn_timed_out"] = True
             payload["message"] = (
-                f"Délai maximal de réflexion dépassé ({session.move_timeout}s). La partie est perdue."
+                f"Délai maximal de réflexion dépassé ({session.move_timeout}s). +1 erreur."
             )
             return Message(
                 type="ERROR",
@@ -386,6 +398,7 @@ class Server:
         try:
             session.game.guess(letter)
             session.reset_move_timer()
+            self.sessions.save_sessions()
             return self._build_state_message(msg.request_id, session)
         except (InvalidLetterError, LetterAlreadyTriedError) as exc:
             return Message(
@@ -441,6 +454,7 @@ class Server:
             "status": game.state.value,
             "max_errors": game.max_errors,
             "time_left": round(session.time_left(), 1),
+            "move_timeout": session.move_timeout,
             "category": getattr(session, "theme", "DIVERS"),
         }
         if game.is_finished():
@@ -457,11 +471,42 @@ class Server:
         )
 
     async def _cleanup_loop(self) -> None:
-        """Tâche de fond qui nettoie périodiquement les sessions expirées et vérifie les forfaits de duel."""
+        """Tâche de fond qui nettoie les sessions expirées et vérifie les délais et forfaits."""
         while True:
-            await asyncio.sleep(10)
+            await asyncio.sleep(1)
             self.sessions.clean_expired_sessions()
+            await self.check_turn_timeouts()
             await self.check_duel_forfeits()
+
+    async def check_turn_timeouts(self, now: float | None = None) -> None:
+        """Vérifie les délais de 30s par tour en solo et en duel et notifie les joueurs."""
+        current = time() if now is None else now
+        for session in list(self.sessions.sessions.values()):
+            if session.duel is None and session.game is not None and not session.game.is_finished():
+                if session.is_timed_out():
+                    session.game.current_errors += 1
+                    if session.game.current_errors >= session.game.max_errors:
+                        session.game.state = GameState.LOST
+                    else:
+                        session.reset_move_timer()
+                    self.sessions.save_sessions()
+                    payload = self._state_payload(session)
+                    payload["turn_timed_out"] = True
+                    await self._push(session, Message(type="STATE", request_id=0, payload=payload))
+
+        for duel in list(self.duels.values()):
+            if duel.handle_turn_timeout(current):
+                payload = duel.to_payload()
+                payload["turn_timed_out"] = True
+                if duel.status == "TERMINE":
+                    end_msg = Message(type="DUEL_END", request_id=0, payload=payload)
+                    for player in duel.players:
+                        await self._push(player, end_msg)
+                    self._end_duel(duel)
+                else:
+                    state_msg = Message(type="DUEL_STATE", request_id=0, payload=payload)
+                    for player in duel.players:
+                        await self._push(player, state_msg)
 
     async def start(self) -> None:
         """Démarre le serveur TCP asynchrone et le répondeur de découverte."""
@@ -507,6 +552,7 @@ class Server:
                         "message": "Le nom du salon doit contenir entre 1 et 20 caractères."},
             )
         session.room_id = room
+        self.sessions.save_sessions()
         return Message(
             type="ROOM",
             request_id=msg.request_id,
@@ -517,6 +563,7 @@ class Server:
     async def _handle_leave_room(self, msg: Message, session: GameSession) -> Message:
         """Retire le joueur de son salon courant."""
         session.room_id = None
+        self.sessions.save_sessions()
         return Message(
             type="ROOM",
             request_id=msg.request_id,
@@ -600,8 +647,9 @@ class Server:
             if duel_id in self.duels:
                 return self._duel_error("DUEL_EXISTS", "Ce code de duel est déjà utilisé.", msg, session)
         word, _theme = await asyncio.to_thread(get_word_from_api)
-        duel = Duel(duel_id, creator=session, secret_word=word)
+        duel = Duel(duel_id, creator=session, secret_word=word, move_timeout=self.move_timeout)
         self.duels[duel_id] = duel
+        self.finished_duels.pop(duel_id, None)
         session.duel = duel
         return self._duel_message("DUEL", msg.request_id, session, duel)
 
@@ -702,10 +750,55 @@ class Server:
         await self.check_duel_forfeits(now=time())
 
     def _end_duel(self, duel: Duel) -> None:
-        """Détache les joueurs du duel terminé et retire celui-ci du registre."""
+        """Détache les joueurs du duel terminé et le conserve pour une éventuelle revanche."""
         for player in duel.players:
             player.duel = None
+            if duel.status == "TERMINE" and len(duel.players) == 2:
+                player.last_duel_id = duel.duel_id
+        if duel.status == "TERMINE" and len(duel.players) == 2:
+            self.finished_duels[duel.duel_id] = duel
         self.duels.pop(duel.duel_id, None)
+
+    async def _handle_rematch_duel(self, msg: Message, session: GameSession) -> Message:
+        """Enregistre la demande de revanche et relance le duel dès que les 2 joueurs acceptent."""
+        if session.duel is not None:
+            return self._duel_error("INVALID_STATE", "Vous êtes déjà dans un duel.", msg, session)
+        requested_id = msg.payload.get("duel_id") or getattr(session, "last_duel_id", None)
+        duel_id = requested_id.strip().upper() if isinstance(requested_id, str) else ""
+        duel = self.finished_duels.get(duel_id)
+        if duel is None or not duel.has_player(session):
+            return self._duel_error("UNKNOWN_SESSION", "Aucun duel terminé à rejouer.", msg, session)
+        if any(p.duel is not None for p in duel.players):
+            return self._duel_error("INVALID_STATE", "L'adversaire est déjà dans un autre duel.", msg, session)
+        if any(not p.is_connected for p in duel.players):
+            return self._duel_error("INVALID_STATE", "L'adversaire est déconnecté.", msg, session)
+
+        try:
+            both_ready = duel.request_rematch(session)
+        except DuelError as exc:
+            return self._duel_error(exc.code, exc.message, msg, session)
+
+        if not both_ready:
+            state_payload = duel.to_payload()
+            for other in duel.players:
+                if other is not session:
+                    await self._push(other, Message(type="DUEL_STATE", request_id=0, payload=state_payload))
+            return self._duel_message("DUEL", msg.request_id, session, duel)
+
+        if duel.duel_id in self.duels:
+            return self._duel_error("DUEL_EXISTS", "Ce code de duel est déjà utilisé.", msg, session)
+
+        word, _theme = await asyncio.to_thread(get_word_from_api)
+        duel.reset_for_rematch(word)
+        self.finished_duels.pop(duel.duel_id, None)
+        self.duels[duel.duel_id] = duel
+        for player in duel.players:
+            player.duel = duel
+        state_payload = duel.to_payload()
+        for other in duel.players:
+            if other is not session:
+                await self._push(other, Message(type="DUEL_STATE", request_id=0, payload=state_payload))
+        return self._duel_message("DUEL", msg.request_id, session, duel)
 
 
      
@@ -720,7 +813,8 @@ if __name__ == "__main__":
     parser.add_argument("--no-tls", dest="tls", action="store_false", help="Désactiver TLS/SSL")
     parser.add_argument("--name", default="Serveur Pendu M1", help="Nom d'affichage du serveur pour la découverte réseau")
     parser.add_argument("--no-discovery", action="store_true", help="Désactiver l'annonce UDP Multicast")
-    parser.add_argument("--timeout", type=float, default=60.0, help="Durée maximale par coup en secondes (défaut : 60s)")
+    parser.add_argument("--timeout", type=float, default=30.0, help="Durée maximale par coup en secondes (défaut : 30s)")
+    parser.add_argument("--sessions-file", default="server_sessions.json", help="Fichier de persistance des sessions")
     args = parser.parse_args()
 
     srv = Server(
@@ -730,6 +824,7 @@ if __name__ == "__main__":
         server_name=args.name,
         enable_discovery=not args.no_discovery,
         move_timeout=args.timeout,
+        sessions_file=args.sessions_file,
     )
     try:
         asyncio.run(srv.start())
