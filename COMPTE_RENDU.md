@@ -236,16 +236,20 @@ Le serveur ([server/server.py](server/server.py)) repose sur **`asyncio.start_se
 * `test_ipv6_connection` valide explicitement l'échange `HELLO`/`WELCOME` sur `::1`, et `docker-compose.yml` configure un réseau bridge dual-stack (`172.28.0.0/16` et `fd00:dead:beef::/64`).
 
 ### G — Sécurité TLS
-* **Implémentation :** serveur `asyncio` avec `ssl.Purpose.CLIENT_AUTH` (`certs/server.crt` avec SAN `DNS:localhost, IP:127.0.0.1, IP:::1` et `certs/server.key`, configurables via `SSL_CERT_FILE` / `SSL_KEY_FILE`) ; client avec `ssl.Purpose.SERVER_AUTH` et épinglage de certificat (`CERT_REQUIRED`). La clé privée `certs/server.key` est exclue du suivi Git et de l'image Docker : si elle n'est pas montée dans Docker, [docker-entrypoint.sh](docker-entrypoint.sh) bascule automatiquement sur `--no-tls`, et le client respecte le drapeau `use_tls` annoncé lors de la découverte UDP.
+* **Implémentation :**
+  * **Côté serveur (`server/server.py`) :** `create_server_ssl_context()` charge `certs/server.crt` (avec SAN `DNS:localhost, IP:127.0.0.1, IP:::1`) et `certs/server.key` (configurables via `SSL_CERT_FILE` / `SSL_KEY_FILE`) et passe le contexte `ssl.Purpose.CLIENT_AUTH` à `asyncio.start_server(..., ssl=ssl_context)`.
+  * **Côté client (`client/connection.py`) :** `create_client_ssl_context()` utilise `ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile="certs/server.crt")` avec **`verify_mode = ssl.CERT_REQUIRED`** (épinglage de certificat / *certificate pinning*) et `check_hostname = False` afin d'accepter les IP dynamiques du réseau local tout en refusant tout certificat non reconnu. Le client gère également le tampon interne OpenSSL lors du `select()` dans `poll()`.
+  * **Gestion Docker :** la clé privée `certs/server.key` est exclue du suivi Git et de l'image Docker ; si elle n'est pas montée au démarrage, [docker-entrypoint.sh](docker-entrypoint.sh) bascule automatiquement sur `--no-tls`, et le client respecte le drapeau `use_tls` annoncé lors de la découverte UDP.
 * **Ce que TLS apporte :**
-  1. **Confidentialité :** chiffrement de bout en bout du flux TCP (empêche l'écoute du chat, des lettres et surtout du `auth_token`).
+  1. **Confidentialité :** chiffrement de bout en bout du flux TCP (empêche l'écoute du chat, des lettres et du `auth_token` sur le réseau).
   2. **Intégrité transport :** empêche la modification silencieuse des trames en transit.
-  3. **Authentification du serveur :** le client vérifie via le certificat épinglé qu'il parle au bon serveur.
+  3. **Authentification du serveur :** grâce à `CERT_REQUIRED` et au certificat épinglé, le client vérifie cryptographiquement qu'il parle au vrai serveur (protection contre l'attaque *Man-in-the-Middle*).
 * **Ce que TLS ne remplace pas dans le protocole applicatif :**
   1. **Le framing TCP :** TLS protège un flux d'octets, il ne découpe pas les messages applicatifs (`StreamFramer` reste indispensable).
   2. **La validation syntaxique et sémantique :** un client légitime connecté en TLS peut envoyer un JSON invalide, une lettre déjà jouée ou tricher sur les règles (contrôles `Message.deserialize` et `Pendu` indispensables).
   3. **L'authentification applicative et l'autorisation de session :** TLS authentifie le canal, pas le droit de reprendre une `GameSession` précise (`auth_token` + `secrets.compare_digest` restent nécessaires).
   4. **L'idempotence et la machine à états :** TLS ne gère pas la reprise applicative après coupure TCP (`RESUME` et `request_id`).
+* **Différence avec une architecture TLS professionnelle :** en production, `check_hostname` reste toujours à `True`, le serveur dispose d'un nom de domaine DNS avec un certificat signé par une autorité publique (ex. Let's Encrypt) sans embarquer le certificat dans le client, et la clé privée est injectée via un gestionnaire de secrets (jamais versionnée).
 
 ### Extensions supplémentaires
 * **Découverte automatique UDP (`protocol/discovery.py`) :** service `DiscoveryServer` sur UDP `8889` (Multicast IPv4 `239.255.42.99`, Multicast IPv6 `ff02::42`, Broadcast) répondant aux sondes `DISCOVER` par une offre `OFFER` en Unicast.
@@ -260,9 +264,11 @@ Le serveur ([server/server.py](server/server.py)) repose sur **`asyncio.start_se
 ### Choix techniques clés
 * **`asyncio` côté serveur vs threads :** évite le coût d'un thread par joueur et supprime les verrous partagés sur `SessionManager`, tout en isolant l'API HTTP synchrone dans `asyncio.to_thread`.
 * **Délimiteur `\n` plutôt qu'en-tête binaire 4 octets :** lisible directement dans Wireshark et l'inspecteur réseau de l'IHM, tout en restant sans ambiguïté grâce à l'échappement JSON.
-* **Découverte UDP + port fixe côté IHM :** l'utilisateur ne saisit que son pseudo et clique sur **« Découvrir »** (ou se connecte en local par défaut).
+* **Découverte UDP automatique + zéro configuration côté IHM :** l'utilisateur ne saisit que son pseudo et clique sur **« Connexion »**, qui lance automatiquement `discover_local_servers()` puis se connecte (avec repli sur `127.0.0.1` si aucun serveur LAN n'est détecté).
 
-### Limites connues identifiées lors de l'audit
+### Limites connues et ouverture hors LAN (perspective professionnelle)
+* **Portée locale de la découverte UDP :** la découverte par Broadcast (`255.255.255.255`) et Multicast local (`239.255.42.99`, `ff02::42`) est volontairement bloquée par les routeurs hors du réseau local (LAN), et les réseaux Wi-Fi académiques (type Eduroam) ou mobiles (CGNAT 4G/5G) bloquent les connexions directes entrantes entre clients.
+  * *Passage à l'échelle professionnel :* sur Internet, on remplace la découverte UDP par un **annuaire centralisé (*Master Server*)** résolu via **DNS** (enregistrements `A`/`AAAA` ou `SRV`) où les serveurs s'enregistrent avec des *heartbeats*, et on déploie les conteneurs Docker sur **Kubernetes** (DNS interne CoreDNS + `LoadBalancer`), complétés si besoin par un serveur relais / traversée NAT (STUN/ICE) pour les clients derrière des pare-feux restrictifs.
 * `check_hostname = False` côté client pour supporter les certificats auto-signés sur IP LAN (compensé par l'épinglage du certificat `certs/server.crt`).
 * Les appels TCP de l'IHM (hors découverte UDP) s'exécutent de manière synchrone sur le thread Tkinter ; en cas de coupure franche, l'UI peut figer jusqu'au timeout socket de 5 s.
 * Le rejeu automatique (`retry_last`) a été retiré côté client ; le cache d'idempotence serveur ne mémorise que la dernière réponse (`last_response`).
@@ -270,7 +276,7 @@ Le serveur ([server/server.py](server/server.py)) repose sur **`asyncio.start_se
 
 ### Scénario de démonstration (9 attendus du sujet)
 1. **Démarrage du serveur :** `python -m server.server` (ou `docker compose up --build`).
-2. **Connexion d'un client :** `python -m client.gui`, clic sur **Découvrir** puis **Connexion** (`HELLO` → `WELCOME` visible dans l'onglet Réseau).
+2. **Connexion d'un client :** `python -m client.gui`, saisie du pseudo puis clic sur **Connexion** (découverte UDP automatique puis `HELLO` → `WELCOME` visible dans l'onglet Réseau).
 3. **Création d'une partie :** lancement automatique de `NEW_GAME` → `STATE` (`EN_COURS`), bouton **Nouvelle manche** grisé.
 4. **Plusieurs échanges client ↔ serveur :** clics sur les touches `A–Z` (`LETTER` → `STATE`).
 5. **Partie gagnée ou perdue :** fin de manche (`GAGNE` ou `PERDU` + mot révélé) → **Nouvelle manche** redevient cliquable.
@@ -283,4 +289,4 @@ Le serveur ([server/server.py](server/server.py)) repose sur **`asyncio.start_se
 ```powershell
 pytest -v
 ```
-Suite complète : **159 tests passés** (`core`, `protocol`, `server`, `duel`, `client`, `gui`, intégration TCP/TLS/IPv6).
+Suite complète : **164 tests passés** (`core`, `protocol`, `server`, `duel`, `client`, `gui`, intégration TCP/TLS/IPv6).
