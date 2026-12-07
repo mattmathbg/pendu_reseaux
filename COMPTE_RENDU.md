@@ -8,7 +8,7 @@
 | **Enseignant** | Minh Le |
 | **Binôme** | Mattéo Mathis & Hugo Plontz |
 | **Langage & Stack** | Python 3.11 / 3.12 (`asyncio`, `socket`, `ssl`, `CustomTkinter`, `pytest`), Docker |
-| **Dépôt & CI/CD** | GitHub Actions (164 tests automatisés, image Docker multi-arch GHCR, exécutable Windows `Pendu.exe`) |
+| **Dépôt & CI/CD** | GitHub Actions (CI `pytest`, image Docker multi-arch GHCR, client Windows `Pendu.exe`) |
 
 ---
 
@@ -25,7 +25,7 @@
 | [7. Déconnexion, reprise de session et idempotence](#7-déconnexion-reprise-de-session-et-idempotence) | `RESUME`, TTL 60 s, `auth_token`, cache `request_id` | `core/session.py`, `server/server.py`, `client/connection.py` |
 | [8. Extensions implémentées](#8-extensions-implémentées) | Duel 1v1, salons, chat temps réel, chrono 30 s, IPv4/IPv6, TLS, UDP, Docker | `server/duel.py`, `protocol/discovery.py`, `client/gui.py`, `Dockerfile` |
 | [9. Qualité logicielle, choix techniques et axes d'amélioration](#9-qualité-logicielle-choix-techniques-et-axes-damélioration) | 164 tests `pytest`, choix techniques, passage hors-LAN et évolutions | `test/`, `.github/workflows/` |
-| [10. Guide d'exécution et scénario de démonstration](#10-guide-dexécution-et-scénario-de-démonstration) | Commandes de lancement et scénario de démonstration | `server/server.py`, `client/gui.py`, `docker-compose.yml` |
+| [10. Guide d'exécution](#10-guide-dexécution) | Commandes de lancement (sources Python, Docker / GHCR, `Pendu.exe`) | `server/server.py`, `client/gui.py`, `docker-compose.yml` |
 
 ---
 
@@ -72,21 +72,16 @@ pendu_reseaux/
 | **Session (L5)** | Identification (`session_id` UUIDv4), preuve de reprise (`auth_token` comparé en temps constant), expiration par TTL (`60 s`), persistance disque, idempotence (`request_id`). | `GameSession`, `SessionManager` ([core/session.py](core/session.py)) |
 | **Application (L7)** | Arbitrage autoritaire des règles du Pendu (solo et duel 1v1), minuteur par coup, gestion des salons et diffusion de messages de chat. | `Pendu` ([core/pendu.py](core/pendu.py)), `Duel` ([server/duel.py](server/duel.py)), `Server` ([server/server.py](server/server.py)) |
 
-### 1.3 Diagramme d'architecture et de classes UML (état final)
-
-> **Note sur les schémas joints au dépôt :** les fichiers [diagramme_uml_architecture.png](diagramme_uml_architecture.png) et [diagramme_machine_etats.svg](diagramme_machine_etats.svg) correspondent aux schémas initiaux de conception rédigés en début de projet (13 octobre). Les diagrammes Mermaid ci-dessous présentent l'architecture et les machines à états **exactes et à jour** du code final.
+### 1.3 Diagramme d'architecture et de classes UML
 
 ```mermaid
 classDiagram
     class Pendu {
         -str secret_word
-        -set~str~ guessed_letters
-        -int max_errors
         -int current_errors
         -GameState state
-        +guess(letter: str) bool
+        +guess(letter) bool
         +get_masked_word() str
-        +is_finished() bool
         +abandon() None
     }
 
@@ -102,37 +97,18 @@ classDiagram
         +str session_id
         +str auth_token
         +str player_name
-        +Optional~str~ room_id
-        +Optional~Pendu~ game
-        +Optional~Duel~ duel
-        +str theme
         +bool is_connected
-        +Optional~float~ disconnect_timestamp
-        +float move_timeout
-        +Optional~float~ last_move_timestamp
-        +Optional~StreamWriter~ owner
-        +Optional~dict~ last_response
         +handle_disconnect() None
-        +reconnect(auth_token: str) bool
-        +save_response(request_id, response, type, payload) None
-        +get_cached_response(request_id, type, payload) Optional~bytes~
-        +is_expired(timeout: float) bool
-        +is_timed_out() bool
-        +time_left() float
-        +to_dict() dict
-        +from_dict(data: dict)$ GameSession
+        +reconnect(auth_token) bool
+        +get_cached_response(...) Optional~bytes~
     }
 
     class SessionManager {
         +dict~str, GameSession~ sessions
         +float timeout
-        +Optional~str~ storage_path
-        +create_session(player_name, move_timeout) GameSession
+        +create_session(...) GameSession
         +get_session(session_id) Optional~GameSession~
         +clean_expired_sessions() None
-        +remove_session(session_id) None
-        +save_sessions() None
-        +load_sessions() None
     }
 
     class Duel {
@@ -140,19 +116,10 @@ classDiagram
         +list~GameSession~ players
         +str status
         +int turn_index
-        +Pendu game
-        +Optional~str~ winner
-        +Optional~str~ reason
-        +float move_timeout
-        +set~str~ rematch_votes
         +add_player(session) None
-        +play(session, letter: str) None
+        +play(session, letter) None
         +handle_turn_timeout(now) bool
         +request_rematch(session) bool
-        +reset_for_rematch(secret_word) None
-        +forfeit(leaver) bool
-        +forfeit_if_absent(now) bool
-        +to_payload() dict
     }
 
     class Message {
@@ -161,29 +128,27 @@ classDiagram
         +Optional~str~ session_id
         +dict payload
         +serialize() bytes
-        +deserialize(data: bytes)$ Message
+        +deserialize(data)$ Message
     }
 
     class StreamFramer {
         +bytearray buffer
         +bytes delimiter
-        +feed(data: bytes) None
+        +feed(data) None
         +get_next_message() Optional~bytes~
-        +frame(message: bytes) bytes
+        +frame(message) bytes
     }
 
     class MessageDispatcher {
-        -dict~str, HandlerFunc~ _handlers
-        +register(msg_type: str) Callable
-        +dispatch(msg: Message, session: GameSession) Message
+        -dict _handlers
+        +register(msg_type) Callable
+        +dispatch(msg, session) Message
     }
 
     class DiscoveryServer {
         +int tcp_port
-        +str server_name
         +int discovery_port
         +bool use_tls
-        +str server_id
         +start() None
         +stop() None
     }
@@ -192,55 +157,32 @@ classDiagram
         +list~str~ host
         +int port
         +bool use_tls
-        +float move_timeout
-        +SessionManager sessions
-        +MessageDispatcher dispatcher
-        +dict~str, Duel~ duels
-        +dict~str, Duel~ finished_duels
-        +Optional~DiscoveryServer~ discovery_server
         +start() None
         +recv(reader, writer) None
-        +send_message(writer, msg) None
         +check_turn_timeouts(now) None
-        +check_duel_forfeits(now) None
     }
 
     class GameClient {
         +str host
         +int port
         +bool use_tls
-        +Optional~socket~ sock
-        +StreamFramer framer
-        +int next_request_id
         +Optional~str~ session_id
-        +Optional~str~ auth_token
-        +list~dict~ inbox
         +connect() None
         +hello(player_name) Message
         +resume(session_id, auth_token) Message
-        +new_game(player, category_id) Message
         +guess(letter) Message
-        +create_duel(duel_id) Message
-        +join_duel(duel_id) Message
-        +rematch_duel(duel_id) Message
-        +chat(text, scope) Message
-        +quit_game() Message
         +poll() None
-        +save_session(filepath) None
-        +load_session(pseudo, filepath) bool
     }
 
     class GameController {
         +GameClient client
-        +connect(endpoints, port, pseudo) Message
-        +resume(endpoints, port) Message
-        +new_game(category_id) Message
+        +connect(...) Message
+        +resume(...) Message
         +guess(letter) Message
         +poll() list~dict~
     }
 
     class HangmanApp {
-        +GameClient client
         +GameController controller
         +discover_local_servers() None
         +play(letter) None
@@ -257,9 +199,9 @@ classDiagram
     Server "1" o-- "*" Duel
     Server "1" o-- "0..1" DiscoveryServer
     Server ..> StreamFramer : utilise
-    Server ..> Message : sérialise/désérialise
+    Server ..> Message : sérialise
     GameClient ..> StreamFramer : utilise
-    GameClient ..> Message : sérialise/désérialise
+    GameClient ..> Message : sérialise
     GameController "1" --> "1" GameClient
     HangmanApp "1" --> "1" GameController
 ```
@@ -708,8 +650,6 @@ Le projet intègre **6 extensions protocolaires** (A, B, C, D, F, G) ainsi que *
 3. **L'authentification et l'autorisation de session applicative :** TLS authentifie le serveur (et non l'utilisateur dans ce mode unidirectionnel) ; le `auth_token` vérifié par `secrets.compare_digest` reste indispensable pour empêcher un client d'usurper la session d'un autre joueur via `RESUME`.
 4. **La machine à états, la reprise et l'idempotence :** TLS est lié à la durée de vie de la socket TCP ; dès que la connexion coupe, seule la couche Session applicative (`RESUME`, `request_id`, TTL 60 s) permet de restaurer la partie sans doublon.
 
-> **Mise en perspective production :** dans un déploiement professionnel sur Internet, on remplace le certificat auto-signé épinglé par un certificat signé par une autorité de certification publique (ex. Let's Encrypt) lié à un nom de domaine DNS avec `check_hostname = True`, et la clé privée est injectée par un gestionnaire de secrets (Vault, Kubernetes Secrets).
-
 ### 8.7 Extensions supplémentaires réalisées
 
 1. **Découverte automatique LAN via UDP Multicast / Broadcast ([protocol/discovery.py](protocol/discovery.py)) :**
@@ -721,7 +661,7 @@ Le projet intègre **6 extensions protocolaires** (A, B, C, D, F, G) ainsi que *
 3. **Interface graphique CustomTkinter avec Inspecteur Réseau ([client/gui.py](client/gui.py)) :**
    - Séparation Vue / Contrôleur (`HangmanApp` / `GameController`), thème sombre, potence ASCII en 7 étapes, clavier virtuel A–Z + saisie clavier physique, bouton « Nouvelle manche » automatiquement grisé pendant une manche en cours, contrôles Duel 1v1 + bouton « Rejouer », onglet *Chat* global et onglet *Réseau* affichant en direct chaque trame brute envoyée/reçue avec sa taille en octets.
 4. **Conteneurisation Docker & Pipeline CI/CD (`.github/workflows/`) :**
-   - `ci.yml` : exécution automatique des 164 tests sous Ubuntu avec serveur X virtuel (`xvfb-run`) et certificat TLS éphémère.
+   - `ci.yml` : exécution automatique de la suite de tests sous Ubuntu avec serveur X virtuel (`xvfb-run`) et certificat TLS éphémère.
    - `docker-publish.yml` : build et publication multi-architecture (`linux/amd64`, `linux/arm64`) sur GitHub Container Registry (`ghcr.io`).
    - `release-client.yml` : compilation PyInstaller du client Windows autonome `Pendu.exe` (embarquant `certs/server.crt`) publié dans les GitHub Releases.
 
@@ -780,11 +720,9 @@ L'exécution complète de la suite (`pytest -q`) valide **164 tests passés (0 �
 
 ---
 
-## 10. Guide d'exécution et scénario de démonstration
+## 10. Guide d'exécution
 
-### 10.1 Commandes de lancement
-
-#### Depuis les sources Python
+### 10.1 Depuis les sources Python
 
 ```powershell
 # 1. Installation des dépendances
@@ -807,7 +745,7 @@ python run_client.py
 pytest -v
 ```
 
-#### Serveur conteneurisé (Docker / GHCR)
+### 10.2 Serveur conteneurisé (Docker / GHCR)
 
 ```powershell
 # Option 1 — Via Docker Compose (build local + réseau bridge Dual-Stack IPv4/IPv6 + certs montés)
@@ -820,7 +758,7 @@ docker run -d --name pendu_server -p 8888:8888 -p 8889:8889/udp -v "${PWD}/certs
 docker run -d --name pendu_server -p 8888:8888 -p 8889:8889/udp ghcr.io/mattmathbg/pendu_reseaux:latest
 ```
 
-#### Client Windows autonome (`Pendu.exe`)
+### 10.3 Client Windows autonome (`Pendu.exe`)
 
 - **Utilisation directe :** télécharger `Pendu.exe` (ou `Pendu-Windows-x64.zip`) depuis les *GitHub Releases* du dépôt et le lancer (aucune installation Python requise ; le certificat public `certs/server.crt` est embarqué dans l'exécutable).
 - **Compilation locale (PyInstaller) :**
@@ -830,17 +768,3 @@ pip install pyinstaller customtkinter
 pyinstaller --noconfirm --onefile --windowed --name "Pendu" --paths "." --collect-all customtkinter --add-data "certs/server.crt;certs" run_client.py
 .\dist\Pendu.exe
 ```
-
-### 10.2 Scénario de démonstration
-
-| # | Étape | Manipulation lors de la démonstration | Vérification observable |
-| :-: | :--- | :--- | :--- |
-| **1** | **Démarrage du serveur** | Lancer `python -m server.server` (ou `docker compose up --build`). | Le terminal affiche l'écoute dual-stack `('0.0.0.0', 8888)` et `('::', 8888, 0, 0)` ainsi que le répondeur UDP `8889`. |
-| **2** | **Connexion d'un client** | Lancer `python -m client.gui` (ou `Pendu.exe`), saisir « Alice » et cliquer sur **Connexion**. | Découverte UDP automatique, handshake TLS (`TLS 🔒`), échange `HELLO` → `WELCOME` visible dans l'onglet **Réseau**. |
-| **3** | **Création d'une partie** | Sélectionner une catégorie (ex. *Animaux*) et cliquer sur **Nouvelle manche**. | Échange `NEW_GAME` → `STATE` (`EN_COURS`), mot masqué affiché, minuteur `00:30` actif, bouton **Nouvelle manche** grisé. |
-| **4** | **Plusieurs échanges client ↔ serveur** | Cliquer sur plusieurs lettres (ou taper au clavier physique). | Chaque lettre déclenche `LETTER` → `STATE`, colore les touches (vert/rouge), met à jour la potence et réinitialise le chrono. |
-| **5** | **Partie gagnée ou perdue** | Terminer la manche (victoire, 6 erreurs ou expiration du chrono). | Statut `GAGNE` ou `PERDU`, révélation du `secret_word` par le serveur, bouton **Nouvelle manche** réactivé. |
-| **6** | **Traitement d'un message invalide** | Montrer les tests dédiés (`pytest -k "malformed or oversized or invalid_letter or not_your_turn"`) ou envoyer un code duel invalide dans l'IHM. | Le serveur répond `ERROR` (`INVALID_MESSAGE`, `INVALID_LETTER`, `INVALID_DUEL_ID`, `NOT_YOUR_TURN`) sans planter ni couper la session (sauf trame > 8192 o). |
-| **7** | **Plusieurs clients simultanés** | Ouvrir un second `python -m client.gui` (« Bob ») : jouer simultanément en solo, échanger dans l'onglet **Chat**, puis lancer un **Duel 1v1** (`CREATE_DUEL` / `JOIN_DUEL` + **Rejouer**). | Sessions indépendantes, push temps réel (`request_id: 0`) pour `CHAT`, `DUEL_STATE` et `DUEL_END`, alternance stricte des tours. |
-| **8** | **Déconnexion d'un client** | Fermer la fenêtre d'Alice (ou cliquer sur **Déconnecter**) en pleine partie solo ou en plein duel. | Le serveur journalise la suspension de la session pour 60 s (`handle_disconnect`), sans déconnecter Bob. |
-| **9** | **Reconnexion et reprise de session** | Relancer le client avec le pseudo « Alice » sous 60 s et cliquer sur **Connexion**. | `_login()` lit `session.json`, envoie `RESUME` avec `session_id` + `auth_token` → le serveur renvoie `STATE` (ou `DUEL`) avec toute la progression intacte. |
