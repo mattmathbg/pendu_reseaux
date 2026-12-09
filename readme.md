@@ -296,9 +296,7 @@ pytest -v
 
 ## 📚 Documentation Complémentaire
 
-- 📖 [COMPTE_RENDU.md](COMPTE_RENDU.md) : Compte-rendu complet (architecture, spécification du protocole, framing, machine à états, gestion des erreurs, reprise de session, TLS, découverte UDP et choix techniques).
-- 🧩 [diagramme_uml_architecture.png](diagramme_uml_architecture.png) : Diagramme UML de l'architecture.
-- 🔄 [diagramme_machine_etats.svg](diagramme_machine_etats.svg) : Diagramme de la machine à états finis.
+- 📖 [COMPTE_RENDU.md](COMPTE_RENDU.md) / [COMPTE_RENDU.pdf](COMPTE_RENDU.pdf) : Compte-rendu complet (architecture, UML, spécification du protocole, framing, machines à états, gestion des erreurs, reprise de session, TLS, découverte UDP, choix techniques et axes d'amélioration).
 
 ---
 
