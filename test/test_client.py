@@ -360,3 +360,18 @@ def test_save_and_load_session_persists_next_request_id(tmp_path):
     client2 = GameClient()
     assert client2.load_session("Alice", str(path)) is True
     assert client2.next_request_id == 12
+
+
+def test_abandon_game_sends_abandon_and_keeps_session():
+    client = make_client(server_reply(1, "STATE", status="IDLE", message="Partie abandonnée."))
+    client.session_id = "S1"
+    client.auth_token = "T1"
+    client.player_name = "Alice"
+
+    resp = client.abandon_game()
+
+    assert resp.type == "STATE"
+    assert resp.payload["status"] == "IDLE"
+    assert sent_message(client).type == "ABANDON"
+    assert client.session_id == "S1"
+    assert client.auth_token == "T1"

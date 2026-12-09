@@ -36,6 +36,10 @@ class GameController:
         """Démarre une nouvelle partie avec une catégorie optionnelle."""
         return self.client.new_game(category_id=category_id)
 
+    def abandon_game(self) -> Message:
+        """Abandonne la partie ou le duel en cours tout en gardant la session active."""
+        return self.client.abandon_game()
+
     def quit_game(self) -> Message:
         """Abandonne la partie courante et clôture la session selon le protocole."""
         return self.client.quit_game()

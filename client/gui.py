@@ -167,6 +167,7 @@ class HangmanApp:
         self.keys_frame.pack_forget()
         self.board.pack_forget()
         self._keys(state="disabled")
+        self._set_quit_enabled(False)
 
     def _show_game_widgets(self) -> None:
         """Affiche le pendu et le clavier lorsque une partie est active."""
@@ -211,6 +212,7 @@ class HangmanApp:
         except (ConnectionError, OSError) as exc:
             self._status("Déconnecté")
             self._set_new_game_enabled(True)
+            self._set_quit_enabled(False)
             messagebox.showerror(title, str(exc))
             return None
         if resp is None:
@@ -243,6 +245,7 @@ class HangmanApp:
             self.server_menu.pack_forget()
             self._status("Déconnecté")
             self._set_new_game_enabled(True)
+            self._set_quit_enabled(False)
         else:
             self.discover_local_servers()
 
@@ -382,19 +385,37 @@ class HangmanApp:
         elif resp is not None:
             self.update_from_state(resp)
 
-    def quit_game(self) -> None:
-        """Demande confirmation puis abandonne et clôture la partie."""
-        if not messagebox.askyesno("Abandonner", "Voulez-vous vraiment abandonner la partie ?"):
-            return
-        if self._do(self.controller.quit_game) is None:
-            return
+    def _reset_to_default_page(self) -> None:
+        """Réinitialise la zone de jeu aux valeurs par défaut sans fermer la connexion."""
         self._stop_timer()
-        self._status("Session clôturée")
-        self.info_var.set("Partie abandonnée.")
-        self._keys(state="disabled")
+        self._duel_id = None
+        self._last_duel_id = None
+        self.word_var.set("_ _ _ _ _")
+        self.timer_var.set("Temps : 00:30")
+        self.info_var.set("Essais restants : 6 / 6")
+        self.theme_var.set("Catégorie : -")
+        self.lives_var.set("❤️ 6 / 6")
+        self.errors_var.set("💀 0 / 6")
+        self.hangman_var.set(HANGMAN_STAGES[0])
+        self.room_var.set("Aucun duel en cours")
+        self._keys(state="disabled", fg_color=THEME["key"])
         self._hide_game_widgets()
         self.board.pack_forget()
         self._set_new_game_enabled(True)
+        self._set_quit_enabled(False)
+        self.rematch_btn.configure(state="disabled", text="Rejouer", fg_color=THEME["disabled"])
+
+    def quit_game(self) -> None:
+        """Demande confirmation, abandonne la partie/duel et remet l'écran par défaut sans déconnecter."""
+        if self.quit_btn.cget("state") == "disabled":
+            return
+        if not messagebox.askyesno("Abandonner", "Voulez-vous vraiment abandonner la partie ?"):
+            return
+        if self._do(self.controller.abandon_game) is None:
+            return
+        self._reset_to_default_page()
+        if self.client.is_connected():
+            self._mark_connected()
 
     def _apply_state_payload(self, p: dict) -> str | None:
         """Met à jour les widgets de jeu depuis un payload d'état et renvoie le statut."""
@@ -431,6 +452,7 @@ class HangmanApp:
         else:
             self._hide_game_widgets()
         self._set_new_game_enabled(status != "EN_COURS")
+        self._set_quit_enabled(status == "EN_COURS")
         if status in END_MESSAGES:
             self._end_game(p, status)
 
@@ -443,6 +465,7 @@ class HangmanApp:
             self._keys(state="disabled")
             self._hide_game_widgets()
             self._set_new_game_enabled(True)
+            self._set_quit_enabled(False)
             self.info_var.set(END_MESSAGES["PERDU"])
             details = p.get("message") or "Délai maximal dépassé : la partie est perdue."
             if elapsed:
@@ -454,12 +477,21 @@ class HangmanApp:
             self._start_timer(p.get("time_left", 30.0))
             self.info_var.set(p.get("message") or "Temps écoulé ! +1 erreur.")
 
+    @staticmethod
+    def _set_button_enabled(button: ctk.CTkButton, enabled: bool) -> None:
+        """Active ou grise un bouton selon le thème."""
+        if enabled:
+            button.configure(state="normal", fg_color=THEME["key"])
+        else:
+            button.configure(state="disabled", fg_color=THEME["disabled"])
+
     def _set_new_game_enabled(self, enabled: bool) -> None:
         """Active ou grise le bouton « Nouvelle manche » selon l'état de la partie."""
-        if enabled:
-            self.new_game_btn.configure(state="normal", fg_color=THEME["key"])
-        else:
-            self.new_game_btn.configure(state="disabled", fg_color=THEME["disabled"])
+        self._set_button_enabled(self.new_game_btn, enabled)
+
+    def _set_quit_enabled(self, enabled: bool) -> None:
+        """Active ou grise le bouton « Abandonner » selon qu'une partie ou un duel est actif."""
+        self._set_button_enabled(self.quit_btn, enabled)
 
     def _end_game(self, p: dict, status: str) -> None:
         """Arrête la partie terminée et affiche son résultat."""
@@ -727,6 +759,7 @@ class HangmanApp:
                 self._disable_key(key, color, "#FFFFFF")
 
         self._set_new_game_enabled(status not in ("EN_ATTENTE", "EN_COURS"))
+        self._set_quit_enabled(status in ("EN_ATTENTE", "EN_COURS"))
         if status == "TERMINE":
             if duel_id:
                 self._last_duel_id = duel_id

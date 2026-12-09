@@ -169,6 +169,10 @@ class GameClient:
         resp = self.request("RESUME", {"auth_token": self.auth_token})
         return resp
 
+    def abandon_game(self) -> Message:
+        """Abandonne la partie ou le duel en cours tout en gardant la session active."""
+        return self.request("ABANDON")
+
     def quit_game(self) -> Message:
         """Quitte la partie : supprime la session côté serveur et retire l'entrée du fichier."""
         resp = self.request("QUIT")

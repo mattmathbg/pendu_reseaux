@@ -274,7 +274,7 @@ def test_gui_apply_discovered_server_sets_tls(app_instance):
         "server_name": "Docker TLS",
         "players_count": 1,
         "use_tls": True,
-        "display": "Docker TLS [TLS 🔒] — 1 joueur",
+        "display": "Docker TLS [TLS 🔒] — 192.168.1.100:8888",
     }
     app_instance._apply_server(server_info)
     assert app_instance.selected_endpoints == [{"host": "192.168.1.100", "family": "IPv4"}]
@@ -339,7 +339,7 @@ def test_gui_apply_discovered_server_respects_no_tls(app_instance):
         "server_name": "Serveur Clair",
         "players_count": 0,
         "use_tls": False,
-        "display": "Serveur Clair — 0 joueur",
+        "display": "Serveur Clair — 127.0.0.1:8888",
     }
     app_instance._apply_server(server_info)
     assert app_instance.client.use_tls is False
@@ -419,3 +419,84 @@ def test_gui_duel_rematch_button_states(app_instance):
     app_instance._show_duel({**end_payload, "rematch_votes": ["Alice"]})
     assert app_instance.rematch_btn.cget("state") == "disabled"
     assert app_instance.rematch_btn.cget("text") == "En attente..."
+
+
+def test_gui_quit_game_resets_to_default_and_stays_connected(app_instance):
+    app_instance.client.sock = object()
+    app_instance.client.session_id = "sess-12345678"
+    app_instance.client.player_name = "Alice"
+    app_instance._mark_connected()
+
+    app_instance.update_from_state(
+        Message(
+            type="STATE",
+            request_id=1,
+            session_id="sess-12345678",
+            payload={
+                "masked_word": "_ E _ _ _",
+                "errors_left": 4,
+                "max_errors": 6,
+                "used_letters": ["E", "Z"],
+                "category": "LES ANIMAUX",
+                "status": "EN_COURS",
+            },
+        )
+    )
+    assert app_instance.quit_btn.cget("state") == "normal"
+
+    abandon_resp = Message(type="STATE", request_id=2, session_id="sess-12345678", payload={"status": "IDLE"})
+    app_instance.controller.abandon_game = MagicMock(return_value=abandon_resp)
+    app_instance.controller.quit_game = MagicMock()
+
+    app_instance.quit_game()
+
+    app_instance.controller.abandon_game.assert_called_once_with()
+    app_instance.controller.quit_game.assert_not_called()
+    assert app_instance.client.is_connected() is True
+    assert app_instance.client.session_id == "sess-12345678"
+    assert "Connecté à" in app_instance.session_info_label.cget("text")
+    assert app_instance.word_var.get() == "_ _ _ _ _"
+    assert app_instance.timer_var.get() == "Temps : 00:30"
+    assert app_instance.info_var.get() == "Essais restants : 6 / 6"
+    assert app_instance.theme_var.get() == "Catégorie : -"
+    assert app_instance.lives_var.get() == "❤️ 6 / 6"
+    assert app_instance.errors_var.get() == "💀 0 / 6"
+    assert app_instance.room_var.get() == "Aucun duel en cours"
+    assert app_instance.new_game_btn.cget("state") == "normal"
+    assert app_instance.quit_btn.cget("state") == "disabled"
+    assert app_instance.rematch_btn.cget("state") == "disabled"
+    for btn in app_instance.buttons.values():
+        assert btn.cget("state") == "disabled"
+
+
+def test_gui_quit_game_during_duel_clears_duel_and_stays_connected(app_instance):
+    app_instance.client.sock = object()
+    app_instance.client.session_id = "sess-duel"
+    app_instance.client.player_name = "Alice"
+    app_instance._mark_connected()
+
+    app_instance._show_duel(
+        {
+            "duel_id": "AMIS",
+            "status": "EN_ATTENTE",
+            "players": ["Alice"],
+            "turn": None,
+            "masked_word": "_ _ _",
+            "errors_left": 6,
+            "max_errors": 6,
+            "used_letters": [],
+        }
+    )
+    assert app_instance._duel_id == "AMIS"
+    assert app_instance.quit_btn.cget("state") == "normal"
+
+    app_instance.controller.abandon_game = MagicMock(
+        return_value=Message(type="STATE", request_id=3, session_id="sess-duel", payload={"status": "IDLE"})
+    )
+    app_instance.quit_game()
+
+    assert app_instance._duel_id is None
+    assert app_instance._last_duel_id is None
+    assert app_instance.room_var.get() == "Aucun duel en cours"
+    assert app_instance.quit_btn.cget("state") == "disabled"
+    assert "Connecté à" in app_instance.session_info_label.cget("text")

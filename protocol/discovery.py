@@ -196,7 +196,7 @@ def discover_servers(
             "server_name": "Serveur Pendu M1",
             "players_count": 2,
             "use_tls": False,
-            "display": "Serveur Pendu M1 — 192.168.1.42:8888 (2 joueurs)"
+            "display": "Serveur Pendu M1 — 192.168.1.42:8888"
         },
         ...
     ]
@@ -320,7 +320,7 @@ def discover_servers(
                                 "server_name": server_name,
                                 "players_count": players,
                                 "use_tls": use_tls,
-                                "display": f"{server_name}{tls_badge} — {players} joueur{'s' if players > 1 else ''}",
+                                "display": f"{server_name}{tls_badge} — {raw_ip}:{tcp_port}",
                             }
                 except (UnicodeDecodeError, json.JSONDecodeError, ValueError, OSError):
                     continue

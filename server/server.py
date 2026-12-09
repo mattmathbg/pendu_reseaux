@@ -104,6 +104,7 @@ class Server:
         self.dispatcher.register("NEW_GAME")(self._handle_new_game)
         self.dispatcher.register("LETTER")(self._handle_letter)
         self.dispatcher.register("QUIT")(self._handle_quit)
+        self.dispatcher.register("ABANDON")(self._handle_abandon)
         self.dispatcher.register("JOIN_ROOM")(self._handle_join_room)
         self.dispatcher.register("LEAVE_ROOM")(self._handle_leave_room)
         self.dispatcher.register("CHAT")(self._handle_chat)
@@ -415,8 +416,8 @@ class Server:
                     payload={"code": "INVALID_STATE", "message": str(exc)},
                         )
 
-    async def _handle_quit(self, msg: Message, session: GameSession) -> Message:
-        """Abandonne la partie ou le duel en cours et supprime la session du joueur."""
+    async def _abandon_active_activity(self, session: GameSession) -> str | None:
+        """Abandonne la partie solo ou le duel en cours sur la session."""
         status: str | None = None
         if session.duel is not None:
             duel = session.duel
@@ -433,6 +434,11 @@ class Server:
             session.game.abandon()
         if session.game:
             status = session.game.state.value
+        return status
+
+    async def _handle_quit(self, msg: Message, session: GameSession) -> Message:
+        """Abandonne la partie ou le duel en cours et supprime la session du joueur."""
+        status = await self._abandon_active_activity(session)
         self.sessions.remove_session(session.session_id)
         return Message(
             type="BYE",
@@ -441,6 +447,24 @@ class Server:
             payload={
                 "message": "Session fermée avec succès.",
                 "status": status,
+            },
+        )
+
+    async def _handle_abandon(self, msg: Message, session: GameSession) -> Message:
+        """Abandonne la partie ou le duel en cours tout en conservant la session active."""
+        await self._abandon_active_activity(session)
+        session.game = None
+        session.theme = None
+        session.last_duel_id = None
+        session.reset_move_timer()
+        self.sessions.save_sessions()
+        return Message(
+            type="STATE",
+            request_id=msg.request_id,
+            session_id=session.session_id,
+            payload={
+                "status": "IDLE",
+                "message": "Partie abandonnée. Prêt pour une nouvelle partie.",
             },
         )
 

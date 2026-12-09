@@ -1076,3 +1076,72 @@ async def test_idempotence_does_not_collide_on_different_command_same_request_id
     )
     assert resp_letter.type == "STATE"
     assert resp_letter.payload["used_letters"] == ["P"]
+
+
+async def test_abandon_during_solo_game_keeps_session_and_allows_new_game(monkeypatch):
+    srv = Server(port=0)
+    monkeypatch.setattr("server.server.get_word_from_api", lambda _cat=None: ("PYTHON", "TEST"))
+    _, session = await srv._dispatch_message(
+        Message(type="HELLO", request_id=1, payload={"player_name": "Alice"}), None
+    )
+    await srv._dispatch_message(
+        Message(type="NEW_GAME", request_id=2, session_id=session.session_id), session
+    )
+    assert session.game is not None
+
+    resp, returned_session = await srv._dispatch_message(
+        Message(type="ABANDON", request_id=3, session_id=session.session_id), session
+    )
+
+    assert resp.type == "STATE"
+    assert resp.payload["status"] == "IDLE"
+    assert returned_session is session
+    assert srv.sessions.get_session(session.session_id) is session
+    assert session.game is None
+
+    resp_new, returned_session = await srv._dispatch_message(
+        Message(type="NEW_GAME", request_id=4, session_id=session.session_id), returned_session
+    )
+    assert resp_new.type == "STATE"
+    assert resp_new.payload["status"] == "EN_COURS"
+
+
+async def test_abandon_during_duel_forfeits_notifies_opponent_and_keeps_session(monkeypatch):
+    srv = Server(port=0)
+    monkeypatch.setattr("server.server.get_word_from_api", lambda _cat=None: ("PYTHON", "TEST"))
+    alice, alice_w = await _duel_player(srv, "Alice")
+    bob, _ = await _duel_player(srv, "Bob")
+    duel_id = await _create_duel(srv, alice)
+    await _join_duel(srv, bob, duel_id)
+
+    abandon_msg = Message(type="ABANDON", request_id=20, session_id=bob.session_id)
+    resp, new_session = await srv._dispatch_message(abandon_msg, bob)
+
+    assert resp.type == "STATE"
+    assert resp.payload["status"] == "IDLE"
+    assert new_session is bob
+    assert srv.sessions.get_session(bob.session_id) is bob
+    assert duel_id not in srv.duels
+    assert alice.duel is None
+    assert bob.duel is None
+    end_msgs = [m for m in alice_w.messages() if m.type == "DUEL_END"]
+    assert len(end_msgs) == 1
+    assert end_msgs[0].payload["winner"] == "Alice"
+    assert end_msgs[0].payload["reason"] == "forfait"
+
+
+async def test_abandon_during_waiting_duel_cleans_up_and_keeps_session():
+    srv = Server(port=0)
+    alice, _ = await _duel_player(srv, "Alice")
+    duel_id = await _create_duel(srv, alice)
+    assert duel_id in srv.duels
+
+    abandon_msg = Message(type="ABANDON", request_id=21, session_id=alice.session_id)
+    resp, new_session = await srv._dispatch_message(abandon_msg, alice)
+
+    assert resp.type == "STATE"
+    assert resp.payload["status"] == "IDLE"
+    assert new_session is alice
+    assert srv.sessions.get_session(alice.session_id) is alice
+    assert duel_id not in srv.duels
+    assert alice.duel is None
