@@ -14,7 +14,7 @@ class MessageDispatcher:
         self._handlers: dict[str, HandlerFunc] = {}
 
     def register(self, msg_type: str):
-        """Décorateur ou méthode pour enregistrer un handler associé à un type de message."""
+        """ méthode pour enregistrer un handler associé à un type de message."""
         def decorator(func: HandlerFunc) -> HandlerFunc:
             """Enregistre la fonction décorée et la retourne sans modification."""
             self._handlers[msg_type] = func

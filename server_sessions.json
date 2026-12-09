@@ -1,0 +1,24 @@
+{
+  "d1a0e38a-98fc-4edf-91ee-5e72c46b223c": {
+    "session_id": "d1a0e38a-98fc-4edf-91ee-5e72c46b223c",
+    "auth_token": "3c87a06c-8cd1-4f25-b43f-7dd9b1dcdc29",
+    "player_name": "test",
+    "room_id": null,
+    "last_seen": 1796671291.7775977,
+    "move_timeout": 30.0,
+    "last_move_timestamp": null,
+    "theme": "DIVERS",
+    "game": null
+  },
+  "5f0443e0-dcc8-42a2-8f1a-d1d1a4425620": {
+    "session_id": "5f0443e0-dcc8-42a2-8f1a-d1d1a4425620",
+    "auth_token": "c68079c5-bd60-4021-b95a-3b914b813e57",
+    "player_name": "Joueur",
+    "room_id": null,
+    "last_seen": 1796671299.2962167,
+    "move_timeout": 30.0,
+    "last_move_timestamp": null,
+    "theme": "DIVERS",
+    "game": null
+  }
+}

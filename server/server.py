@@ -208,7 +208,7 @@ class Server:
     async def _dispatch_message(
         self, msg: Message, current_session: GameSession | None
     ) -> tuple[Message, GameSession | None]:
-        """Aiguille le message, contrôle l'authentification et l'idempotence."""
+        """Garde fou :Gère HELLO/RESUME, vérifie la session, évite les doublons (request_id), exécute l'action et renvoie (réponse, session)."""
         
         # 1. Commandes hors session (connexion / reconnexion)
         if msg.type == "HELLO":
@@ -532,7 +532,7 @@ class Server:
                 self.discovery_server.stop()
 
     async def _push(self, target_session: GameSession, msg: Message) -> None:
-            """Envoie msg à la connexion de target_session, sans jamais bloquer les autres."""
+            """Envoie msg à la connexion de target_session, sans jamais bloquer les autres.Par exemple pour le chat ou les messages en duel"""
             if target_session.owner is None or not target_session.is_connected:
                 return
             try:
@@ -654,7 +654,7 @@ class Server:
         return self._duel_message("DUEL", msg.request_id, session, duel)
 
     def _duel_message(self, msg_type: str, request_id: int, session: GameSession, duel: Duel) -> Message:
-        """Construit une réponse réseau contenant l'état projeté du duel."""
+        """Evite les copier/coller : comme tous les messages pour le duel sont identiques"""
         return Message(type=msg_type, request_id=request_id,
                        session_id=session.session_id, payload=duel.to_payload())
 

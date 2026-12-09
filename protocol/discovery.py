@@ -59,7 +59,7 @@ class DiscoveryServer:
         self.endpoints: list[dict] = []
 
     def _detect_local_endpoints(self) -> list[dict[str, str]]:
-        """Détecte les interfaces réseau IPv4 et IPv6 pour l'annonce."""
+        """Elle trie les interfaces du PC pour produire une liste propre des seules adresses IP réellement joignables"""
         endpoints = []
         try:
             _, _, ips = socket.gethostbyname_ex(socket.gethostname())
@@ -73,7 +73,7 @@ class DiscoveryServer:
         return endpoints
 
     def start(self) -> None:
-        """Démarre le répondeur de découverte dans un thread daemon."""
+        """Elle prépare et lance le service d'écoute avec un socket UDP en arrière-plan"""
         if self._running:
             return
 

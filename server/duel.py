@@ -74,7 +74,7 @@ class Duel:
 
     @property
     def turn_name(self) -> str | None:
-        """Retourne le pseudo du joueur actif ou None lorsque le duel est arrêté."""
+        """Retourne le pseudo du joueur actif(si c'est a son tour) ou None lorsque le duel est arrêté."""
         return self.current_player.player_name if self.status == "EN_COURS" else None
 
     # --- Coup ---
