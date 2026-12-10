@@ -15,9 +15,9 @@ class GameSession:
      room_id: str | None
      game: Pendu | None
      is_connected: bool
-     disconnect_timestamp: float | None
-     move_timeout: float
-     last_move_timestamp: float | None
+     disconnect_timestamp: float | None # l'heure a laquelle le joueur a couper sa connexion
+     move_timeout: float #la durée max pour jouer un tour 
+     last_move_timestamp: float | None #l'heure du début du tour actuel 
      
      def __init__(self, player_name: str, move_timeout: float = 30.0) -> None:
           """Crée une session joueur avec son identifiant, son jeton et son état de jeu."""
@@ -36,7 +36,7 @@ class GameSession:
           self.duel = None
 
      def to_dict(self) -> dict:
-          """Sérialise la session et la partie solo éventuelle pour sauvegarde disque."""
+          """Sérialise la session et la partie solo ou duo pour la mettre en json et la stocker sur le disque"""
           now = time.time()
           data = {
                "session_id": self.session_id,

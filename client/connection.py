@@ -62,7 +62,7 @@ class GameClient:
         """Initialise les paramètres réseau, le protocole et l'état de session du client."""
         self.host = host
         self.port = port
-        self.timeout = timeout
+        self.timeout = timeout #delai d'attente maximum  d'attente réseau
         self.sock: socket.socket | None = None
         self.framer = StreamFramer()
         self.next_request_id = 1
@@ -70,9 +70,9 @@ class GameClient:
         self.auth_token: str | None = None
         self.player_name: str | None = None
         self.last_message: Message | None = None
-        self.log_callback: Callable[[str, str], None] | None = None
+        self.log_callback: Callable[[str, str], None] | None = None #pour l'affichage des logs
         self.use_tls: bool = use_tls  # Indique si la connexion doit utiliser TLS/SSL
-        self.inbox: list[dict] = []
+        self.inbox: list[dict] = [] #met de coter les messages de type chat /duel ou timeout
         self.endpoints: list[dict] = [] 
 
     def _log(self, direction: str, text: str) -> None:
@@ -174,7 +174,7 @@ class GameClient:
         return self.request("ABANDON")
 
     def quit_game(self) -> Message:
-        """Quitte la partie : supprime la session côté serveur et retire l'entrée du fichier."""
+        """Quitte la session : supprime la session côté serveur et retire l'entrée du fichier."""
         resp = self.request("QUIT")
         self.forget_session()         
         self.session_id = None
@@ -182,7 +182,7 @@ class GameClient:
         return resp
 
     def forget_session(self, filepath: str = "session.json") -> None:
-        """Retire l'entrée du joueur courant."""
+        """Supprime le bloc dans le json correspondant au joueur"""
         sessions = self._read_sessions(filepath)
         sessions.pop(self.player_name, None)
         self._write_sessions(sessions, filepath)
