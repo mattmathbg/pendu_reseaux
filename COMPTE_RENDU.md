@@ -308,31 +308,6 @@ Toutes les communications applicatives utilisent **JSON encodé en UTF-8**, term
 | `BYE` | `= requête` | `message`, `status` (`"ABANDONNE" \| "GAGNE" \| "PERDU" \| "TERMINE" \| null`) | Confirme la clôture définitive et la suppression de la session. |
 | `ERROR` | `= requête` (ou `0` si erreur de framing/JSON) | `code`, `message` (et pour `TIMEOUT` : état complet de la manche + `turn_timed_out: true`) | Signale une erreur protocolaire ou applicative structurée. |
 
-#### Exemples concrets de trames JSON échangées
-
-**1. Ouverture de session (`HELLO` → `WELCOME`) :**
-```json
-{"type": "HELLO", "request_id": 1, "session_id": null, "payload": {"player_name": "Alice"}}
-{"type": "WELCOME", "request_id": 1, "session_id": "9f8c...1a2b", "payload": {"session_id": "9f8c...1a2b", "auth_token": "3d4e...7c8d", "player_name": "Alice"}}
-```
-
-**2. Proposition d'une lettre en solo (`LETTER` → `STATE`) :**
-```json
-{"type": "LETTER", "request_id": 3, "session_id": "9f8c...1a2b", "payload": {"letter": "E"}}
-{"type": "STATE", "request_id": 3, "session_id": "9f8c...1a2b", "payload": {"masked_word": "_ E _ E _ _", "errors_left": 5, "used_letters": ["A", "E"], "status": "EN_COURS", "max_errors": 6, "time_left": 30.0, "move_timeout": 30.0, "category": "Communication"}}
-```
-
-**3. Reprise après coupure (`RESUME` → `STATE`) :**
-```json
-{"type": "RESUME", "request_id": 4, "session_id": "9f8c...1a2b", "payload": {"auth_token": "3d4e...7c8d"}}
-{"type": "STATE", "request_id": 4, "session_id": "9f8c...1a2b", "payload": {"masked_word": "_ E _ E _ _", "errors_left": 5, "used_letters": ["A", "E"], "status": "EN_COURS", "max_errors": 6, "time_left": 30.0, "move_timeout": 30.0, "category": "Communication"}}
-```
-
-**4. Erreur applicative (`ERROR`) :**
-```json
-{"type": "ERROR", "request_id": 5, "session_id": "9f8c...1a2b", "payload": {"code": "INVALID_LETTER", "message": "La lettre 'E' a déjà été essayée."}}
-```
-
 #### Diagrammes de séquence des échanges
 
 **Scénario 1 — Cycle complet solo avec découverte UDP, TLS, coupure, reprise et idempotence :**
